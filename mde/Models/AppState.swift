@@ -9,6 +9,52 @@ enum MarkdownFormatting {
     case link, image, blockquote, horizontalRule, table
 }
 
+enum FileSortOrder: String, CaseIterable {
+    case name = "Name"
+    case dateCreated = "Date Created"
+    case size = "Size"
+}
+
+struct OpenTab: Identifiable, Equatable, Hashable {
+    let id: UUID
+    let file: FileItem
+    var content: String
+    var isEdited: Bool
+
+    init(file: FileItem, content: String = "") {
+        self.id = UUID()
+        self.file = file
+        self.content = content
+        self.isEdited = false
+    }
+
+    static func == (lhs: OpenTab, rhs: OpenTab) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+}
+
+struct WorkspaceFolder: Identifiable, Equatable, Codable {
+    let id: UUID
+    let url: URL
+    var isExpanded: Bool
+
+    var name: String { url.lastPathComponent }
+
+    init(url: URL, isExpanded: Bool = true) {
+        self.id = UUID()
+        self.url = url
+        self.isExpanded = isExpanded
+    }
+
+    static func == (lhs: WorkspaceFolder, rhs: WorkspaceFolder) -> Bool {
+        lhs.url == rhs.url
+    }
+}
+
 class AppState: ObservableObject {
     // MARK: - UI State
     @Published var showSidebar = true
@@ -21,6 +67,10 @@ class AppState: ObservableObject {
         didSet { theme.save() }
     }
 
+    // MARK: - Workspace Folders (multi-directory accordion)
+    @Published var workspaceFolders: [WorkspaceFolder] = []
+    @Published var folderFileTrees: [URL: [FileItem]] = [:]
+
     // MARK: - File State
     @Published var rootDirectory: URL?
     @Published var fileTree: [FileItem] = []
@@ -28,23 +78,102 @@ class AppState: ObservableObject {
     @Published var currentContent: String = ""
     @Published var isEdited: Bool = false
 
+    // MARK: - Tabs
+    @Published var openTabs: [OpenTab] = []
+    @Published var activeTabId: UUID?
+
+    // MARK: - Sorting
+    @Published var sortOrder: FileSortOrder = .name
+
     // MARK: - Editor State
     @Published var formattingAction: MarkdownFormatting?
+    @Published var zoomLevel: CGFloat = 1.0
+
+    func zoomIn() {
+        zoomLevel = min(zoomLevel + 0.1, 3.0)
+    }
+
+    func zoomOut() {
+        zoomLevel = max(zoomLevel - 0.1, 0.5)
+    }
+
+    func zoomReset() {
+        zoomLevel = 1.0
+    }
 
     private var cancellables = Set<AnyCancellable>()
     private let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Documents/mde-notes")
 
+    private static var workspacesURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = appSupport.appendingPathComponent("mde")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("workspaces.json")
+    }
+
     init() {
         self.theme = Theme.load()
+        loadWorkspaceFolders()
 
         $currentContent
             .dropFirst()
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in
-                self?.isEdited = true
+                guard let self = self else { return }
+                self.isEdited = true
+                if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
+                    self.openTabs[idx].content = self.currentContent
+                    self.openTabs[idx].isEdited = true
+                }
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: - Workspace Folder Management
+
+    func loadWorkspaceFolders() {
+        if let data = try? Data(contentsOf: Self.workspacesURL),
+           let folders = try? JSONDecoder().decode([WorkspaceFolder].self, from: data) {
+            workspaceFolders = folders
+        }
+    }
+
+    func saveWorkspaceFolders() {
+        if let data = try? JSONEncoder().encode(workspaceFolders) {
+            try? data.write(to: Self.workspacesURL, options: .atomic)
+        }
+    }
+
+    func addWorkspaceFolder(_ url: URL) {
+        guard !workspaceFolders.contains(where: { $0.url == url }) else { return }
+        let folder = WorkspaceFolder(url: url)
+        workspaceFolders.append(folder)
+        saveWorkspaceFolders()
+        refreshFolderTree(for: url)
+    }
+
+    func removeWorkspaceFolder(_ folder: WorkspaceFolder) {
+        workspaceFolders.removeAll { $0.id == folder.id }
+        folderFileTrees.removeValue(forKey: folder.url)
+        saveWorkspaceFolders()
+    }
+
+    func toggleFolderExpanded(_ folder: WorkspaceFolder) {
+        if let idx = workspaceFolders.firstIndex(where: { $0.id == folder.id }) {
+            workspaceFolders[idx].isExpanded.toggle()
+            saveWorkspaceFolders()
+        }
+    }
+
+    func refreshAllFolderTrees() {
+        for folder in workspaceFolders {
+            refreshFolderTree(for: folder.url)
+        }
+    }
+
+    func refreshFolderTree(for url: URL) {
+        folderFileTrees[url] = loadDirectory(at: url)
     }
 
     // MARK: - File Operations
@@ -55,6 +184,11 @@ class AppState: ObservableObject {
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
         rootDirectory = root
+
+        if workspaceFolders.isEmpty {
+            addWorkspaceFolder(root)
+        }
+        refreshAllFolderTrees()
         refreshFileTree()
     }
 
@@ -67,7 +201,7 @@ class AppState: ObservableObject {
         let fm = FileManager.default
         guard let contents = try? fm.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .creationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
@@ -76,7 +210,19 @@ class AppState: ObservableObject {
                 let aIsDir = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 let bIsDir = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 if aIsDir != bIsDir { return aIsDir }
-                return a.lastPathComponent.localizedCaseInsensitiveCompare(b.lastPathComponent) == .orderedAscending
+
+                switch sortOrder {
+                case .name:
+                    return a.lastPathComponent.localizedCaseInsensitiveCompare(b.lastPathComponent) == .orderedAscending
+                case .dateCreated:
+                    let aDate = (try? a.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
+                    let bDate = (try? b.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
+                    return aDate > bDate
+                case .size:
+                    let aSize = (try? a.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    let bSize = (try? b.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    return aSize > bSize
+                }
             }
             .compactMap { url -> FileItem? in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
@@ -91,17 +237,70 @@ class AppState: ObservableObject {
 
     func selectFile(_ file: FileItem) {
         if isEdited { saveCurrentFile() }
-        selectedFile = file
-        if !file.isDirectory {
-            currentContent = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
+        DispatchQueue.main.async { [self] in
+            selectedFile = file
+            if !file.isDirectory {
+                openInTab(file)
+            }
+        }
+    }
+
+    // MARK: - Tab Management
+
+    func openInTab(_ file: FileItem) {
+        if let existingTab = openTabs.first(where: { $0.file.url == file.url }) {
+            activeTabId = existingTab.id
+            currentContent = existingTab.content
+            isEdited = existingTab.isEdited
+        } else {
+            let content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
+            let tab = OpenTab(file: file, content: content)
+            openTabs.append(tab)
+            activeTabId = tab.id
+            currentContent = content
             isEdited = false
         }
+        selectedFile = file
+    }
+
+    func closeTab(_ tab: OpenTab) {
+        if tab.isEdited {
+            try? tab.content.write(to: tab.file.url, atomically: true, encoding: .utf8)
+        }
+        openTabs.removeAll { $0.id == tab.id }
+        if activeTabId == tab.id {
+            if let lastTab = openTabs.last {
+                activeTabId = lastTab.id
+                selectedFile = lastTab.file
+                currentContent = lastTab.content
+                isEdited = lastTab.isEdited
+            } else {
+                activeTabId = nil
+                selectedFile = nil
+                currentContent = ""
+                isEdited = false
+            }
+        }
+    }
+
+    func switchToTab(_ tab: OpenTab) {
+        if isEdited, let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) {
+            openTabs[idx].content = currentContent
+            openTabs[idx].isEdited = true
+        }
+        activeTabId = tab.id
+        selectedFile = tab.file
+        currentContent = tab.content
+        isEdited = tab.isEdited
     }
 
     func saveCurrentFile() {
         guard let file = selectedFile, !file.isDirectory else { return }
         try? currentContent.write(to: file.url, atomically: true, encoding: .utf8)
         isEdited = false
+        if let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) {
+            openTabs[idx].isEdited = false
+        }
     }
 
     func createNewFile() {
@@ -112,6 +311,7 @@ class AppState: ObservableObject {
         let url = root.appendingPathComponent(name)
         FileManager.default.createFile(atPath: url.path, contents: nil)
         refreshFileTree()
+        refreshFolderTree(for: root)
         if let newFile = findFileItem(url: url, in: fileTree) {
             selectFile(newFile)
         }
@@ -134,17 +334,36 @@ class AppState: ObservableObject {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             rootDirectory = url
+            addWorkspaceFolder(url)
             refreshFileTree()
         }
     }
 
     func deleteFile(_ file: FileItem) {
         try? FileManager.default.trashItem(at: file.url, resultingItemURL: nil)
+        if let tab = openTabs.first(where: { $0.file.url == file.url }) {
+            closeTab(tab)
+        }
         if selectedFile?.url == file.url {
             selectedFile = nil
             currentContent = ""
         }
         refreshFileTree()
+        refreshAllFolderTrees()
+    }
+
+    func moveFile(_ file: FileItem, to destinationDirectory: URL) {
+        let destination = destinationDirectory.appendingPathComponent(file.url.lastPathComponent)
+        guard file.url != destination else { return }
+        try? FileManager.default.moveItem(at: file.url, to: destination)
+        refreshFileTree()
+        refreshAllFolderTrees()
+    }
+
+    func setSortOrder(_ order: FileSortOrder) {
+        sortOrder = order
+        refreshFileTree()
+        refreshAllFolderTrees()
     }
 
     // MARK: - Formatting

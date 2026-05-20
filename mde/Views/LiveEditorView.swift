@@ -1,9 +1,36 @@
 import SwiftUI
 import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+enum EditorMode: Int, CaseIterable {
+    case edit = 0
+    case preview = 1
+    case code = 2
+
+    var icon: String {
+        switch self {
+        case .edit: return "pencil"
+        case .preview: return "eye"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .edit: return "Edit"
+        case .preview: return "Preview"
+        case .code: return "Code"
+        }
+    }
+}
 
 struct LiveEditorView: View {
     @EnvironmentObject var appState: AppState
-    @State private var isCodeView = false
+    @State private var editorMode: EditorMode = .edit
+    @State private var floatingMenuPosition: CGFloat? = nil
+    @State private var isFloatingMenuExpanded = false
+    @State private var cursorLineRect: CGRect = .zero
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,36 +58,29 @@ struct LiveEditorView: View {
                     .foregroundColor(.secondary)
 
                 // Dark/Light toggle
-                Button(action: {
-                    if appState.preferredColorScheme == .dark {
-                        appState.preferredColorScheme = .light
-                        appState.theme.appearance = .light
-                    } else {
-                        appState.preferredColorScheme = .dark
-                        appState.theme.appearance = .dark
+                Toggle(isOn: Binding(
+                    get: { appState.preferredColorScheme == .dark },
+                    set: { isDark in
+                        appState.preferredColorScheme = isDark ? .dark : .light
+                        appState.theme.appearance = isDark ? .dark : .light
                     }
-                }) {
+                )) {
                     Image(systemName: appState.preferredColorScheme == .dark ? "moon.fill" : "sun.max.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10))
                         .foregroundColor(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .cornerRadius(5)
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
                 .help(appState.preferredColorScheme == .dark ? "Switch to Light" : "Switch to Dark")
 
-                // Preview/Code toggle
-                Button(action: { isCodeView.toggle() }) {
-                    Image(systemName: isCodeView ? "eye" : "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .cornerRadius(5)
+                // Editor mode picker
+                Picker("", selection: $editorMode) {
+                    ForEach(EditorMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode)
+                    }
                 }
-                .buttonStyle(.plain)
-                .help(isCodeView ? "Switch to Preview" : "Switch to Code")
+                .pickerStyle(.segmented)
+                .frame(width: 180)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -70,19 +90,47 @@ struct LiveEditorView: View {
 
             // Editor content
             if appState.selectedFile != nil && !(appState.selectedFile!.isDirectory) {
-                if isCodeView {
-                    RawCodeEditor(
-                        text: $appState.currentContent,
-                        theme: appState.theme,
-                        formattingAction: $appState.formattingAction
-                    )
-                } else {
-                    LiveMarkdownTextEditor(
-                        text: $appState.currentContent,
-                        theme: appState.theme,
-                        formattingAction: $appState.formattingAction
-                    )
+                ZStack(alignment: .topLeading) {
+                    switch editorMode {
+                    case .edit:
+                        LiveMarkdownTextEditor(
+                            text: $appState.currentContent,
+                            theme: appState.theme,
+                            formattingAction: $appState.formattingAction,
+                            cursorLineRect: $cursorLineRect,
+                            isOnEmptyLine: $floatingMenuPosition
+                        )
+                    case .preview:
+                        MarkdownRenderedPreview(
+                            text: appState.currentContent,
+                            theme: appState.theme
+                        )
+                    case .code:
+                        RawCodeEditor(
+                            text: $appState.currentContent,
+                            theme: appState.theme,
+                            formattingAction: $appState.formattingAction
+                        )
+                    }
+
+                    // Floating insertion menu
+                    if editorMode == .edit, let yPos = floatingMenuPosition {
+                        FloatingInsertMenu(
+                            isExpanded: $isFloatingMenuExpanded,
+                            yPosition: yPos,
+                            onInsert: { insertType in
+                                handleInsert(insertType)
+                                isFloatingMenuExpanded = false
+                            }
+                        )
+                    }
                 }
+                .scaleEffect(appState.zoomLevel, anchor: .topLeading)
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: .infinity,
+                    alignment: .topLeading
+                )
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "pencil.and.outline")
@@ -99,6 +147,91 @@ struct LiveEditorView: View {
                 .background(Color(nsColor: .textBackgroundColor))
             }
         }
+        .onChange(of: floatingMenuPosition) { _ in
+            isFloatingMenuExpanded = false
+        }
+    }
+
+    private func handleInsert(_ type: InsertType) {
+        switch type {
+        case .text:
+            appState.applyFormatting(.heading2)
+        case .photo:
+            insertPhoto()
+        case .code:
+            appState.applyFormatting(.codeBlock)
+        case .divider:
+            appState.applyFormatting(.horizontalRule)
+        }
+    }
+
+    private func insertPhoto() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            let markdown = "\n![image](\(url.path))\n"
+            appState.currentContent.append(markdown)
+        }
+    }
+}
+
+// MARK: - Insert Type
+
+enum InsertType {
+    case text, photo, code, divider
+}
+
+// MARK: - Floating Insert Menu
+
+struct FloatingInsertMenu: View {
+    @Binding var isExpanded: Bool
+    let yPosition: CGFloat
+    let onInsert: (InsertType) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Plus / Close button
+            Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() } }) {
+                Image(systemName: isExpanded ? "xmark" : "plus")
+                    .font(.system(size: 14, weight: .light))
+                    .foregroundColor(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        Circle()
+                            .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                HStack(spacing: 6) {
+                    insertButton(icon: "text.cursor", type: .text, help: "Insert Text Block")
+                    insertButton(icon: "camera", type: .photo, help: "Insert Photo")
+                    insertButton(icon: "chevron.left.forwardslash.chevron.right", type: .code, help: "Insert Code")
+                    insertButton(icon: "minus", type: .divider, help: "Insert Divider")
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .padding(.leading, 8)
+        .offset(y: yPosition)
+        .animation(.easeInOut(duration: 0.2), value: isExpanded)
+    }
+
+    private func insertButton(icon: String, type: InsertType, help: String) -> some View {
+        Button(action: { onInsert(type) }) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .light))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle()
+                        .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
@@ -108,6 +241,8 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
     @Binding var text: String
     var theme: Theme
     @Binding var formattingAction: MarkdownFormatting?
+    @Binding var cursorLineRect: CGRect
+    @Binding var isOnEmptyLine: CGFloat?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -229,6 +364,46 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
             guard !isUpdating, let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
             applyMarkdownStyling()
+            updateCursorPosition()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            updateCursorPosition()
+        }
+
+        private func updateCursorPosition() {
+            guard let textView = textView else {
+                DispatchQueue.main.async { self.parent.isOnEmptyLine = nil }
+                return
+            }
+
+            let selectedRange = textView.selectedRange()
+            guard selectedRange.length == 0 else {
+                DispatchQueue.main.async { self.parent.isOnEmptyLine = nil }
+                return
+            }
+
+            let text = textView.string as NSString
+            let lineRange = text.lineRange(for: NSRange(location: selectedRange.location, length: 0))
+            let lineContent = text.substring(with: lineRange).trimmingCharacters(in: .newlines)
+
+            if lineContent.isEmpty {
+                let glyphIndex = textView.layoutManager?.glyphIndexForCharacter(at: selectedRange.location) ?? 0
+                var lineRect = textView.layoutManager?.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil) ?? .zero
+                lineRect.origin.y += textView.textContainerInset.height
+                // Convert to scroll view coordinates
+                let scrollView = textView.enclosingScrollView
+                let visibleRect = scrollView?.contentView.bounds ?? .zero
+                let yInView = lineRect.origin.y - visibleRect.origin.y
+                DispatchQueue.main.async {
+                    self.parent.isOnEmptyLine = yInView
+                    self.parent.cursorLineRect = lineRect
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self.parent.isOnEmptyLine = nil
+                }
+            }
         }
 
         @objc func menuFormatAction(_ sender: NSMenuItem) {
@@ -535,6 +710,335 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
 class LiveMarkdownNSTextView: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         return self.menu
+    }
+}
+
+// MARK: - Markdown Rendered Preview (Read-only)
+
+struct MarkdownRenderedPreview: NSViewRepresentable {
+    var text: String
+    var theme: Theme
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.setValue(false, forKey: "drawsBackground")
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        let html = generateHTML(from: text)
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func generateHTML(from markdown: String) -> String {
+        let isDark = theme.appearance == .dark || (theme.appearance == .system && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let textColor = isDark ? "#e0e0e0" : "#1d1d1f"
+        let bgColor = isDark ? "#1e1e1e" : "#ffffff"
+        let codeBackground = isDark ? "#2d2d2d" : "#f5f5f5"
+        let blockquoteBorder = isDark ? "#555555" : "#d0d0d0"
+        let linkColor = isDark ? "#64b5f6" : "#0066cc"
+
+        let rendered = markdownToHTML(markdown)
+
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            body {
+                font-family: \(theme.previewFontName), -apple-system, sans-serif;
+                font-size: \(theme.previewFontSize)px;
+                line-height: 1.7;
+                color: \(textColor);
+                background: \(bgColor);
+                padding: 24px 40px;
+                max-width: \(Int(theme.previewMaxWidth))px;
+                margin: 0 auto;
+            }
+            h1 { font-size: 2em; font-weight: 700; margin: 0.8em 0 0.4em; }
+            h2 { font-size: 1.5em; font-weight: 700; margin: 0.8em 0 0.4em; }
+            h3 { font-size: 1.25em; font-weight: 600; margin: 0.8em 0 0.4em; }
+            h4 { font-size: 1.1em; font-weight: 600; margin: 0.8em 0 0.4em; }
+            p { margin: 0.5em 0; }
+            ul, ol { padding-left: 1.5em; margin: 0.5em 0; }
+            li { margin: 0.2em 0; }
+            code {
+                font-family: \(theme.previewCodeFontName), ui-monospace, monospace;
+                font-size: \(theme.previewCodeFontSize)px;
+                background: \(codeBackground);
+                padding: 0.15em 0.4em;
+                border-radius: 4px;
+            }
+            pre {
+                background: \(codeBackground);
+                padding: 12px 16px;
+                border-radius: 8px;
+                overflow-x: auto;
+                margin: 0.8em 0;
+            }
+            pre code { background: none; padding: 0; font-size: \(theme.previewCodeFontSize)px; }
+            blockquote {
+                border-left: 3px solid \(blockquoteBorder);
+                padding-left: 16px;
+                color: \(isDark ? "#aaaaaa" : "#666666");
+                margin: 0.5em 0;
+            }
+            hr { border: none; border-top: 1px solid \(blockquoteBorder); margin: 1.5em 0; }
+            a { color: \(linkColor); text-decoration: none; }
+            a:hover { text-decoration: underline; }
+            strong { font-weight: 700; }
+            em { font-style: italic; }
+            del { text-decoration: line-through; }
+            img { max-width: 100%; border-radius: 6px; }
+            table { border-collapse: collapse; margin: 0.8em 0; width: 100%; }
+            th, td { border: 1px solid \(blockquoteBorder); padding: 8px 12px; text-align: left; }
+            th { font-weight: 600; background: \(codeBackground); }
+            .task-list-item { list-style: none; margin-left: -1.5em; }
+            .task-list-item input { margin-right: 0.5em; }
+        </style>
+        </head>
+        <body>\(rendered)</body>
+        </html>
+        """
+    }
+
+    private func markdownToHTML(_ text: String) -> String {
+        var html = ""
+        let lines = text.components(separatedBy: "\n")
+        var i = 0
+        var inCodeBlock = false
+        var codeBlockContent = ""
+        var inList = false
+        var listType = "" // "ul" or "ol"
+
+        while i < lines.count {
+            let line = lines[i]
+
+            // Code blocks
+            if line.hasPrefix("```") {
+                if inCodeBlock {
+                    html += "<pre><code>\(escapeHTML(codeBlockContent))</code></pre>\n"
+                    codeBlockContent = ""
+                    inCodeBlock = false
+                } else {
+                    if inList { html += "</\(listType)>\n"; inList = false }
+                    inCodeBlock = true
+                }
+                i += 1
+                continue
+            }
+
+            if inCodeBlock {
+                codeBlockContent += (codeBlockContent.isEmpty ? "" : "\n") + line
+                i += 1
+                continue
+            }
+
+            // Blank line
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                i += 1
+                continue
+            }
+
+            // Headings
+            if line.hasPrefix("#### ") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<h4>\(processInline(String(line.dropFirst(5))))</h4>\n"
+                i += 1; continue
+            }
+            if line.hasPrefix("### ") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<h3>\(processInline(String(line.dropFirst(4))))</h3>\n"
+                i += 1; continue
+            }
+            if line.hasPrefix("## ") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<h2>\(processInline(String(line.dropFirst(3))))</h2>\n"
+                i += 1; continue
+            }
+            if line.hasPrefix("# ") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<h1>\(processInline(String(line.dropFirst(2))))</h1>\n"
+                i += 1; continue
+            }
+
+            // Horizontal rule
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<hr>\n"
+                i += 1; continue
+            }
+
+            // Task list
+            if line.hasPrefix("- [ ] ") || line.hasPrefix("- [x] ") || line.hasPrefix("- [X] ") {
+                if !inList || listType != "ul" {
+                    if inList { html += "</\(listType)>\n" }
+                    html += "<ul>\n"; inList = true; listType = "ul"
+                }
+                let checked = line.hasPrefix("- [x] ") || line.hasPrefix("- [X] ")
+                let content = String(line.dropFirst(6))
+                html += "<li class=\"task-list-item\"><input type=\"checkbox\" disabled \(checked ? "checked" : "")>\(processInline(content))</li>\n"
+                i += 1; continue
+            }
+
+            // Unordered list
+            if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                if !inList || listType != "ul" {
+                    if inList { html += "</\(listType)>\n" }
+                    html += "<ul>\n"; inList = true; listType = "ul"
+                }
+                let content = String(line.dropFirst(2))
+                html += "<li>\(processInline(content))</li>\n"
+                i += 1; continue
+            }
+
+            // Indented list items (sub-items with spaces/tabs)
+            if (line.hasPrefix("    - ") || line.hasPrefix("\t- ")) && inList {
+                let content = line.trimmingCharacters(in: .whitespaces)
+                if content.hasPrefix("- ") {
+                    html += "<li style=\"margin-left:1.5em\">\(processInline(String(content.dropFirst(2))))</li>\n"
+                }
+                i += 1; continue
+            }
+
+            // Ordered list
+            if let _ = line.range(of: #"^\d+\. "#, options: .regularExpression) {
+                if !inList || listType != "ol" {
+                    if inList { html += "</\(listType)>\n" }
+                    html += "<ol>\n"; inList = true; listType = "ol"
+                }
+                let content = line.replacingOccurrences(of: #"^\d+\. "#, with: "", options: .regularExpression)
+                html += "<li>\(processInline(content))</li>\n"
+                i += 1; continue
+            }
+
+            // Blockquote
+            if line.hasPrefix("> ") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += "<blockquote><p>\(processInline(String(line.dropFirst(2))))</p></blockquote>\n"
+                i += 1; continue
+            }
+
+            // Table
+            if line.contains("|") && i + 1 < lines.count && lines[i + 1].contains("---") {
+                if inList { html += "</\(listType)>\n"; inList = false }
+                html += renderTable(lines: lines, startIndex: &i)
+                continue
+            }
+
+            // Paragraph
+            if inList { html += "</\(listType)>\n"; inList = false }
+            html += "<p>\(processInline(line))</p>\n"
+            i += 1
+        }
+
+        if inList { html += "</\(listType)>\n" }
+        if inCodeBlock { html += "<pre><code>\(escapeHTML(codeBlockContent))</code></pre>\n" }
+
+        return html
+    }
+
+    private func processInline(_ text: String) -> String {
+        var result = escapeHTML(text)
+
+        // Images ![]()
+        result = result.replacingOccurrences(
+            of: #"!\[([^\]]*)\]\(([^)]+)\)"#,
+            with: "<img src=\"$2\" alt=\"$1\">",
+            options: .regularExpression
+        )
+
+        // Links []()
+        result = result.replacingOccurrences(
+            of: #"\[([^\]]+)\]\(([^)]+)\)"#,
+            with: "<a href=\"$2\">$1</a>",
+            options: .regularExpression
+        )
+
+        // Bold + Italic
+        result = result.replacingOccurrences(
+            of: #"\*\*\*(.+?)\*\*\*"#,
+            with: "<strong><em>$1</em></strong>",
+            options: .regularExpression
+        )
+
+        // Bold
+        result = result.replacingOccurrences(
+            of: #"\*\*(.+?)\*\*"#,
+            with: "<strong>$1</strong>",
+            options: .regularExpression
+        )
+        result = result.replacingOccurrences(
+            of: #"__(.+?)__"#,
+            with: "<strong>$1</strong>",
+            options: .regularExpression
+        )
+
+        // Italic
+        result = result.replacingOccurrences(
+            of: #"(?<!\*)\*([^*]+?)\*(?!\*)"#,
+            with: "<em>$1</em>",
+            options: .regularExpression
+        )
+        result = result.replacingOccurrences(
+            of: #"(?<!_)_([^_]+?)_(?!_)"#,
+            with: "<em>$1</em>",
+            options: .regularExpression
+        )
+
+        // Strikethrough
+        result = result.replacingOccurrences(
+            of: #"~~(.+?)~~"#,
+            with: "<del>$1</del>",
+            options: .regularExpression
+        )
+
+        // Inline code
+        result = result.replacingOccurrences(
+            of: #"`([^`]+)`"#,
+            with: "<code>$1</code>",
+            options: .regularExpression
+        )
+
+        return result
+    }
+
+    private func renderTable(lines: [String], startIndex i: inout Int) -> String {
+        var html = "<table>\n<thead><tr>\n"
+
+        // Header row
+        let headers = lines[i].split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        for header in headers {
+            html += "<th>\(processInline(header))</th>\n"
+        }
+        html += "</tr></thead>\n<tbody>\n"
+
+        i += 2 // skip header and separator
+
+        while i < lines.count && lines[i].contains("|") {
+            let cells = lines[i].split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            html += "<tr>\n"
+            for cell in cells {
+                html += "<td>\(processInline(cell))</td>\n"
+            }
+            html += "</tr>\n"
+            i += 1
+        }
+
+        html += "</tbody></table>\n"
+        return html
+    }
+
+    private func escapeHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }
 

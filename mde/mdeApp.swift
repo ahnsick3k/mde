@@ -132,6 +132,23 @@ struct mdeApp: App {
                     appState.showSidebar.toggle()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+
+                Divider()
+
+                Button("Zoom In") {
+                    appState.zoomIn()
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("Zoom Out") {
+                    appState.zoomOut()
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("Actual Size") {
+                    appState.zoomReset()
+                }
+                .keyboardShortcut("0", modifiers: .command)
             }
         }
 
