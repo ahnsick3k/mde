@@ -1,0 +1,25 @@
+name: mde
+options:
+  bundleIdPrefix: com.ahnsick
+  deploymentTarget:
+    macOS: "13.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+targets:
+  mde:
+    type: application
+    platform: macOS
+    sources:
+      - mde
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahnsick.mde
+        PRODUCT_NAME: mde
+        INFOPLIST_FILE: mde/Resources/Info.plist
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
