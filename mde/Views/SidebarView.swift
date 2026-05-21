@@ -13,7 +13,6 @@ struct SidebarView: View {
                     .lineLimit(1)
                 Spacer()
 
-                // Sort menu
                 Menu {
                     ForEach(FileSortOrder.allCases, id: \.self) { order in
                         Button(action: { appState.setSortOrder(order) }) {
@@ -52,7 +51,7 @@ struct SidebarView: View {
 
             Divider()
 
-            // Workspace folders accordion
+            // Content
             if appState.workspaceFolders.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -71,7 +70,7 @@ struct SidebarView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                    VStack(spacing: 0) {
                         ForEach(appState.workspaceFolders) { folder in
                             WorkspaceFolderSection(folder: folder)
                         }
@@ -83,49 +82,46 @@ struct SidebarView: View {
     }
 }
 
-// MARK: - Workspace Folder Accordion Section
+// MARK: - Workspace Folder Section
 
 struct WorkspaceFolderSection: View {
     @EnvironmentObject var appState: AppState
     let folder: WorkspaceFolder
 
+    /// Flatten the tree into a list of (item, depth) pairs for display
+    private func flattenedItems(_ items: [FileItem], depth: Int = 1) -> [(item: FileItem, depth: Int)] {
+        var result: [(item: FileItem, depth: Int)] = []
+        for item in items {
+            result.append((item: item, depth: depth))
+            if item.isDirectory && item.isExpanded, let children = item.children {
+                result.append(contentsOf: flattenedItems(children, depth: depth + 1))
+            }
+        }
+        return result
+    }
+
     var body: some View {
-        Section {
-            if folder.isExpanded {
-                let items = appState.folderFileTrees[folder.url] ?? []
-                if items.isEmpty {
-                    Text("Empty folder")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 4)
-                } else {
-                    ForEach(items) { item in
-                        FileTreeRow(item: item, folderURL: folder.url)
-                            .padding(.leading, 8)
-                    }
-                }
+        VStack(spacing: 0) {
+            // Workspace root folder header
+            HStack(spacing: 8) {
+                Image(systemName: folder.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 14)
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(.accentColor)
+                Text(folder.name)
+                    .font(.system(size: appState.theme.sidebarFontSize + 1, weight: .bold))
+                    .lineLimit(1)
+                Spacer()
             }
-        } header: {
-            Button(action: { appState.toggleFolderExpanded(folder) }) {
-                HStack(spacing: 6) {
-                    Image(systemName: folder.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 12)
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(.accentColor)
-                    Text(folder.name)
-                        .font(.system(size: appState.theme.sidebarFontSize - 1, weight: .semibold))
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
+            .frame(height: 44)
+            .padding(.horizontal, 12)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                appState.toggleFolderExpanded(folder)
             }
-            .buttonStyle(.plain)
             .contextMenu {
                 Button("Refresh") {
                     appState.refreshFolderTree(for: folder.url)
@@ -138,59 +134,92 @@ struct WorkspaceFolderSection: View {
                     appState.removeWorkspaceFolder(folder)
                 }
             }
+
+            // Children - flattened for reliable SwiftUI updates
+            if folder.isExpanded {
+                let items = appState.folderFileTrees[folder.url] ?? []
+                if items.isEmpty {
+                    Text("Empty folder")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 8)
+                } else {
+                    let flattened = flattenedItems(items)
+                    VStack(spacing: 0) {
+                        ForEach(Array(flattened.enumerated()), id: \.element.item.id) { _, entry in
+                            FileTreeRow(item: entry.item, folderURL: folder.url, depth: entry.depth)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+                .padding(.top, 4)
         }
     }
 }
 
-// MARK: - File Tree Row with Drag & Drop
+// MARK: - File Tree Row
 
 struct FileTreeRow: View {
     @EnvironmentObject var appState: AppState
     let item: FileItem
     let folderURL: URL
+    var depth: Int = 0
+
+    @State private var isHovered = false
+
+    private var isSelected: Bool {
+        appState.selectedFile?.url == item.url
+    }
 
     var body: some View {
-        if item.isDirectory {
-            DisclosureGroup {
-                if let children = item.children {
-                    ForEach(children) { child in
-                        FileTreeRow(item: child, folderURL: folderURL)
-                    }
-                }
-            } label: {
-                Label(item.name, systemImage: item.icon)
-                    .lineLimit(1)
-                    .font(.system(size: appState.theme.sidebarFontSize))
+        // Row content
+        HStack(spacing: 6) {
+            if item.isDirectory {
+                Image(systemName: item.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .frame(width: 10)
             }
-            .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
-                handleDrop(providers: providers, targetDirectory: item.url)
-            }
-        } else {
-            HStack {
-                Label(item.name, systemImage: item.icon)
-                    .lineLimit(1)
-                    .font(.system(size: appState.theme.sidebarFontSize))
-                Spacer()
-            }
-            .contentShape(Rectangle())
-            .padding(.vertical, 2)
-            .padding(.horizontal, 4)
-            .background(
-                appState.selectedFile?.url == item.url
-                    ? Color.accentColor.opacity(0.15)
-                    : Color.clear
-            )
-            .cornerRadius(4)
-            .onTapGesture {
+
+            Image(systemName: item.icon)
+                .font(.system(size: item.isDirectory ? 12 : 11))
+                .foregroundColor(item.isDirectory ? .accentColor.opacity(0.7) : .secondary)
+
+            Text(item.name)
+                .lineLimit(1)
+                .font(.system(size: appState.theme.sidebarFontSize))
+
+            Spacer()
+        }
+        .frame(height: 28)
+        .padding(.horizontal, 10)
+        .padding(.leading, CGFloat(depth) * 12 + 20)
+        .contentShape(Rectangle())
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(isSelected ? Color.accentColor.opacity(0.18)
+                      : isHovered ? Color.primary.opacity(0.05)
+                      : Color.clear)
+                .padding(.horizontal, 4)
+        )
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .onTapGesture {
+            if item.isDirectory {
+                appState.toggleFileItemExpanded(item)
+            } else {
                 appState.selectFile(item)
             }
-            .onDrag {
-                NSItemProvider(object: item.url as NSURL)
+        }
+        .contextMenu {
+            Button("Show in Finder") {
+                NSWorkspace.shared.selectFile(item.url.path, inFileViewerRootedAtPath: "")
             }
-            .contextMenu {
-                Button("Show in Finder") {
-                    NSWorkspace.shared.selectFile(item.url.path, inFileViewerRootedAtPath: "")
-                }
+            if !item.isDirectory {
                 Divider()
                 Button("Delete", role: .destructive) {
                     appState.deleteFile(item)

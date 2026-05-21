@@ -12,6 +12,7 @@
 		33B4B06EB4BA7DEA32507155 /* mdeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */; };
 		5EA7FC57EFE515AE209A2925 /* FileItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92B13BDA05BC0282797E2966 /* FileItem.swift */; };
 		8B156B1156FD826298E29B2F /* LiveEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E028B2590D3078EA240BAF2 /* LiveEditorView.swift */; };
+		8CA46694AD0AA9A8E33D2434 /* WYSIWYGEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */; };
 		9B144E648D7A813C51E5E87B /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCBCB50F48D84F8299B85831 /* SidebarView.swift */; };
 		A9160A71C6A0237DD2CBBEC0 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281CDAD335C1EEA96173F3A4 /* AppState.swift */; };
 		BFC1083A432EDD7E442CA9F1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE8172A815058283598A24E /* SettingsView.swift */; };
@@ -25,6 +26,7 @@
 		5E028B2590D3078EA240BAF2 /* LiveEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveEditorView.swift; sourceTree = "<group>"; };
 		92B13BDA05BC0282797E2966 /* FileItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileItem.swift; sourceTree = "<group>"; };
 		9E1877E9EB1E815DBD679F2D /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WYSIWYGEditor.swift; sourceTree = "<group>"; };
 		E557DE4130C1F0DAD258D94A /* mde.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = mde.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = mdeApp.swift; sourceTree = "<group>"; };
 		FCBCB50F48D84F8299B85831 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
@@ -37,6 +39,7 @@
 				5E028B2590D3078EA240BAF2 /* LiveEditorView.swift */,
 				0AE8172A815058283598A24E /* SettingsView.swift */,
 				FCBCB50F48D84F8299B85831 /* SidebarView.swift */,
+				BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -122,7 +125,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 2630;
+				LastUpgradeCheck = 1500;
 				TargetAttributes = {
 					F7D1E877F3DB09F9D0C83F11 = {
 						DevelopmentTeam = "";
@@ -161,6 +164,7 @@
 				BFC1083A432EDD7E442CA9F1 /* SettingsView.swift in Sources */,
 				9B144E648D7A813C51E5E87B /* SidebarView.swift in Sources */,
 				07AF56176C5FADA211D81540 /* Theme.swift in Sources */,
+				8CA46694AD0AA9A8E33D2434 /* WYSIWYGEditor.swift in Sources */,
 				33B4B06EB4BA7DEA32507155 /* mdeApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -202,11 +206,9 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -220,7 +222,6 @@
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.9;
@@ -234,7 +235,6 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -254,7 +254,6 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -301,11 +300,9 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -326,7 +323,6 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.9;

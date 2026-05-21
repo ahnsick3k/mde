@@ -5,13 +5,11 @@ import UniformTypeIdentifiers
 
 enum EditorMode: Int, CaseIterable {
     case edit = 0
-    case preview = 1
-    case code = 2
+    case code = 1
 
     var icon: String {
         switch self {
         case .edit: return "pencil"
-        case .preview: return "eye"
         case .code: return "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -19,7 +17,6 @@ enum EditorMode: Int, CaseIterable {
     var label: String {
         switch self {
         case .edit: return "Edit"
-        case .preview: return "Preview"
         case .code: return "Code"
         }
     }
@@ -80,7 +77,7 @@ struct LiveEditorView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 180)
+                .frame(width: 120)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -93,17 +90,11 @@ struct LiveEditorView: View {
                 ZStack(alignment: .topLeading) {
                     switch editorMode {
                     case .edit:
-                        LiveMarkdownTextEditor(
-                            text: $appState.currentContent,
+                        WYSIWYGEditor(
+                            markdown: $appState.currentContent,
                             theme: appState.theme,
                             formattingAction: $appState.formattingAction,
-                            cursorLineRect: $cursorLineRect,
-                            isOnEmptyLine: $floatingMenuPosition
-                        )
-                    case .preview:
-                        MarkdownRenderedPreview(
-                            text: appState.currentContent,
-                            theme: appState.theme
+                            isDark: appState.preferredColorScheme == .dark
                         )
                     case .code:
                         RawCodeEditor(
@@ -113,8 +104,8 @@ struct LiveEditorView: View {
                         )
                     }
 
-                    // Floating insertion menu
-                    if editorMode == .edit, let yPos = floatingMenuPosition {
+                    // Floating insertion menu (code mode only)
+                    if editorMode == .code, let yPos = floatingMenuPosition {
                         FloatingInsertMenu(
                             isExpanded: $isFloatingMenuExpanded,
                             yPosition: yPos,
@@ -368,6 +359,8 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isUpdating else { return }
+            applyMarkdownStyling()
             updateCursorPosition()
         }
 
@@ -488,6 +481,10 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
             let storage = textView.textStorage!
             let theme = parent.theme
 
+            let selectedRange = textView.selectedRange()
+            let nsText = text as NSString
+            let cursorLineRange = nsText.lineRange(for: NSRange(location: selectedRange.location, length: 0))
+
             let baseFont = NSFont(name: theme.previewFontName, size: theme.previewFontSize)
                 ?? NSFont.systemFont(ofSize: theme.previewFontSize)
 
@@ -504,44 +501,67 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
 
             let lines = text.components(separatedBy: "\n")
             var location = 0
+            var inCodeBlock = false
 
             for line in lines {
                 let lineRange = NSRange(location: location, length: (line as NSString).length)
+                let isCursorLine = NSIntersectionRange(lineRange, cursorLineRange).length > 0 ||
+                    (cursorLineRange.location >= lineRange.location &&
+                     cursorLineRange.location <= lineRange.location + lineRange.length)
 
-                // Headings
-                if line.hasPrefix("# ") {
-                    let headingFont = NSFont.systemFont(ofSize: theme.previewFontSize * 2.0, weight: .bold)
+                // Code block fence detection
+                if line.hasPrefix("```") {
+                    inCodeBlock.toggle()
+                    let monoFont = NSFont(name: theme.previewCodeFontName, size: theme.previewCodeFontSize)
+                        ?? NSFont.monospacedSystemFont(ofSize: theme.previewCodeFontSize, weight: .regular)
                     storage.addAttributes([
-                        .font: headingFont,
-                        .foregroundColor: NSColor.textColor
+                        .font: monoFont,
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .backgroundColor: NSColor.quaternaryLabelColor
                     ], range: lineRange)
-                    // Dim the "# " prefix
-                    let prefixRange = NSRange(location: location, length: 2)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                } else if line.hasPrefix("## ") {
-                    let headingFont = NSFont.systemFont(ofSize: theme.previewFontSize * 1.5, weight: .bold)
-                    storage.addAttributes([
-                        .font: headingFont,
-                        .foregroundColor: NSColor.textColor
-                    ], range: lineRange)
-                    let prefixRange = NSRange(location: location, length: 3)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                } else if line.hasPrefix("### ") {
-                    let headingFont = NSFont.systemFont(ofSize: theme.previewFontSize * 1.25, weight: .semibold)
-                    storage.addAttributes([
-                        .font: headingFont,
-                        .foregroundColor: NSColor.textColor
-                    ], range: lineRange)
-                    let prefixRange = NSRange(location: location, length: 4)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                } else if line.hasPrefix("#### ") {
-                    let headingFont = NSFont.systemFont(ofSize: theme.previewFontSize * 1.1, weight: .semibold)
-                    storage.addAttributes([.font: headingFont], range: lineRange)
-                    let prefixRange = NSRange(location: location, length: 5)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    location += (line as NSString).length + 1
+                    continue
                 }
 
-                // Blockquote
+                // Inside code block - mono font, no further styling
+                if inCodeBlock {
+                    let monoFont = NSFont(name: theme.previewCodeFontName, size: theme.previewCodeFontSize)
+                        ?? NSFont.monospacedSystemFont(ofSize: theme.previewCodeFontSize, weight: .regular)
+                    storage.addAttributes([
+                        .font: monoFont,
+                        .backgroundColor: NSColor.quaternaryLabelColor
+                    ], range: lineRange)
+                    location += (line as NSString).length + 1
+                    continue
+                }
+
+                // Headings (H1-H6)
+                let headingPatterns: [(String, CGFloat, NSFont.Weight)] = [
+                    ("# ", 2.0, .bold),
+                    ("## ", 1.5, .bold),
+                    ("### ", 1.25, .semibold),
+                    ("#### ", 1.1, .semibold),
+                    ("##### ", 1.0, .semibold),
+                    ("###### ", 0.9, .semibold),
+                ]
+                for (prefix, scale, weight) in headingPatterns {
+                    if line.hasPrefix(prefix) && !line.hasPrefix(prefix + "#") {
+                        let headingFont = NSFont.systemFont(ofSize: theme.previewFontSize * scale, weight: weight)
+                        storage.addAttributes([
+                            .font: headingFont,
+                            .foregroundColor: NSColor.textColor
+                        ], range: lineRange)
+                        let prefixRange = NSRange(location: location, length: prefix.count)
+                        if isCursorLine {
+                            storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                        } else {
+                            hideSyntax(storage: storage, range: prefixRange)
+                        }
+                        break
+                    }
+                }
+
+                // Blockquote (including callouts like > [!NOTE])
                 if line.hasPrefix("> ") {
                     let bqStyle = NSMutableParagraphStyle()
                     bqStyle.lineSpacing = theme.editorLineSpacing
@@ -552,20 +572,43 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                         .paragraphStyle: bqStyle
                     ], range: lineRange)
                     let prefixRange = NSRange(location: location, length: 2)
-                    storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: prefixRange)
+                    if isCursorLine {
+                        storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: prefixRange)
+                    } else {
+                        hideSyntax(storage: storage, range: prefixRange)
+                    }
+
+                    // Callout type coloring > [!NOTE], > [!WARNING], etc.
+                    if let calloutMatch = line.range(of: #"^\> \[!(\w+)\]"#, options: .regularExpression) {
+                        let calloutNSRange = NSRange(calloutMatch, in: line)
+                        let absRange = NSRange(location: location + calloutNSRange.location, length: calloutNSRange.length)
+                        storage.addAttribute(.foregroundColor, value: NSColor.systemPurple, range: absRange)
+                    }
                 }
 
                 // Horizontal rule
-                if line == "---" || line == "***" || line == "___" {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                     storage.addAttribute(.foregroundColor, value: NSColor.separatorColor, range: lineRange)
                 }
 
-                // List items
-                if line.hasPrefix("- [ ] ") || line.hasPrefix("- [x] ") {
-                    let prefixLen = 6
-                    let prefixRange = NSRange(location: location, length: min(prefixLen, (line as NSString).length))
-                    storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: prefixRange)
-                } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                // Task list items - [ ] / - [x]
+                if line.hasPrefix("- [ ] ") || line.hasPrefix("- [x] ") || line.hasPrefix("- [X] ") {
+                    let prefixRange = NSRange(location: location, length: 6)
+                    if isCursorLine {
+                        storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: prefixRange)
+                    } else {
+                        let dashRange = NSRange(location: location, length: 2)
+                        hideSyntax(storage: storage, range: dashRange)
+                        let checkRange = NSRange(location: location + 2, length: 4)
+                        storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: checkRange)
+                    }
+                    if line.hasPrefix("- [x] ") || line.hasPrefix("- [X] ") {
+                        let contentRange = NSRange(location: location + 6, length: max(0, (line as NSString).length - 6))
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: contentRange)
+                        storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: contentRange)
+                    }
+                } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
                     let prefixRange = NSRange(location: location, length: 2)
                     storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: prefixRange)
                 }
@@ -577,32 +620,73 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                     storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: absRange)
                 }
 
-                location += (line as NSString).length + 1 // +1 for newline
+                // Tag: #tag (not heading - no space after #, must be preceded by space or start)
+                if !line.hasPrefix("#") {
+                    if let tagRegex = try? NSRegularExpression(pattern: #"(?<=\s|^)#[a-zA-Z\u{AC00}-\u{D7A3}][a-zA-Z0-9_/\u{AC00}-\u{D7A3}]*"#, options: []) {
+                        let tagMatches = tagRegex.matches(in: line, range: NSRange(location: 0, length: (line as NSString).length))
+                        for tagMatch in tagMatches {
+                            let absRange = NSRange(location: location + tagMatch.range.location, length: tagMatch.range.length)
+                            storage.addAttribute(.foregroundColor, value: NSColor.systemBlue, range: absRange)
+                        }
+                    }
+                }
+
+                location += (line as NSString).length + 1
             }
 
-            // Inline patterns (across full text)
-            applyInlinePattern(storage: storage, text: text, pattern: #"\*\*\*(.+?)\*\*\*"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.bold.union(.italic)), size: theme.previewFontSize) ?? baseFont, syntaxLen: 3)
-            applyInlinePattern(storage: storage, text: text, pattern: #"\*\*(.+?)\*\*"#, font: NSFont.boldSystemFont(ofSize: theme.previewFontSize), syntaxLen: 2)
-            applyInlinePattern(storage: storage, text: text, pattern: #"(?<!\*)\*([^*]+?)\*(?!\*)"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.italic), size: theme.previewFontSize) ?? baseFont, syntaxLen: 1)
-            applyInlinePattern(storage: storage, text: text, pattern: #"__(.+?)__"#, font: NSFont.boldSystemFont(ofSize: theme.previewFontSize), syntaxLen: 2)
-            applyInlinePattern(storage: storage, text: text, pattern: #"(?<!_)_([^_]+?)_(?!_)"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.italic), size: theme.previewFontSize) ?? baseFont, syntaxLen: 1)
+            // Inline patterns - hide syntax on non-cursor lines
+            applyInlinePattern(storage: storage, text: text, pattern: #"\*\*\*(.+?)\*\*\*"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.bold.union(.italic)), size: theme.previewFontSize) ?? baseFont, syntaxLen: 3, cursorLineRange: cursorLineRange)
+            applyInlinePattern(storage: storage, text: text, pattern: #"\*\*(.+?)\*\*"#, font: NSFont.boldSystemFont(ofSize: theme.previewFontSize), syntaxLen: 2, cursorLineRange: cursorLineRange)
+            applyInlinePattern(storage: storage, text: text, pattern: #"(?<!\*)\*([^*]+?)\*(?!\*)"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.italic), size: theme.previewFontSize) ?? baseFont, syntaxLen: 1, cursorLineRange: cursorLineRange)
+            applyInlinePattern(storage: storage, text: text, pattern: #"__(.+?)__"#, font: NSFont.boldSystemFont(ofSize: theme.previewFontSize), syntaxLen: 2, cursorLineRange: cursorLineRange)
+            applyInlinePattern(storage: storage, text: text, pattern: #"(?<!_)_([^_]+?)_(?!_)"#, font: NSFont(descriptor: baseFont.fontDescriptor.withSymbolicTraits(.italic), size: theme.previewFontSize) ?? baseFont, syntaxLen: 1, cursorLineRange: cursorLineRange)
 
-            // Strikethrough
-            applyStrikethrough(storage: storage, text: text)
+            // Strikethrough ~~text~~
+            applyStrikethrough(storage: storage, text: text, cursorLineRange: cursorLineRange)
 
-            // Inline code
-            applyInlineCode(storage: storage, text: text)
+            // Highlight ==text==
+            applyHighlight(storage: storage, text: text, cursorLineRange: cursorLineRange)
 
-            // Code blocks
-            applyCodeBlocks(storage: storage, text: text)
+            // Inline code `text`
+            applyInlineCode(storage: storage, text: text, cursorLineRange: cursorLineRange)
 
-            // Links
-            applyLinks(storage: storage, text: text)
+            // Comment %%text%%
+            applyComment(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Wiki links [[link]] and [[link|alias]]
+            applyWikiLinks(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Embeds ![[file]]
+            applyEmbeds(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Standard links [text](url)
+            applyLinks(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Footnotes [^1]
+            applyFootnotes(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Math inline $...$
+            applyInlineMath(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Math block $$...$$
+            applyBlockMath(storage: storage, text: text, cursorLineRange: cursorLineRange)
+
+            // Tables
+            applyTableStyling(storage: storage, text: text, cursorLineRange: cursorLineRange)
 
             storage.endEditing()
         }
 
-        private func applyInlinePattern(storage: NSTextStorage, text: String, pattern: String, font: NSFont, syntaxLen: Int) {
+        private func hideSyntax(storage: NSTextStorage, range: NSRange) {
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: range)
+            storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: range)
+        }
+
+        private func isRangeOnCursorLine(_ range: NSRange, cursorLineRange: NSRange) -> Bool {
+            return NSIntersectionRange(range, cursorLineRange).length > 0
+        }
+
+        private func applyInlinePattern(storage: NSTextStorage, text: String, pattern: String, font: NSFont, syntaxLen: Int, cursorLineRange: NSRange) {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return }
             let nsText = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -611,17 +695,22 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                 let fullRange = match.range
                 storage.addAttribute(.font, value: font, range: fullRange)
 
-                // Dim syntax characters
                 if syntaxLen > 0 {
                     let prefixRange = NSRange(location: fullRange.location, length: syntaxLen)
                     let suffixRange = NSRange(location: fullRange.location + fullRange.length - syntaxLen, length: syntaxLen)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+
+                    if isRangeOnCursorLine(fullRange, cursorLineRange: cursorLineRange) {
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                    } else {
+                        hideSyntax(storage: storage, range: prefixRange)
+                        hideSyntax(storage: storage, range: suffixRange)
+                    }
                 }
             }
         }
 
-        private func applyStrikethrough(storage: NSTextStorage, text: String) {
+        private func applyStrikethrough(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
             guard let regex = try? NSRegularExpression(pattern: #"~~(.+?)~~"#, options: []) else { return }
             let nsText = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -630,12 +719,115 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
                 let prefixRange = NSRange(location: match.range.location, length: 2)
                 let suffixRange = NSRange(location: match.range.location + match.range.length - 2, length: 2)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                } else {
+                    hideSyntax(storage: storage, range: prefixRange)
+                    hideSyntax(storage: storage, range: suffixRange)
+                }
             }
         }
 
-        private func applyInlineCode(storage: NSTextStorage, text: String) {
+        private func applyHighlight(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"==(.+?)=="#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            for match in matches {
+                storage.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.3), range: match.range)
+                let prefixRange = NSRange(location: match.range.location, length: 2)
+                let suffixRange = NSRange(location: match.range.location + match.range.length - 2, length: 2)
+                if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                } else {
+                    hideSyntax(storage: storage, range: prefixRange)
+                    hideSyntax(storage: storage, range: suffixRange)
+                }
+            }
+        }
+
+        private func applyComment(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"%%(.+?)%%"#, options: [.dotMatchesLineSeparators]) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            for match in matches {
+                if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: match.range)
+                } else {
+                    storage.addAttribute(.foregroundColor, value: NSColor.clear, range: match.range)
+                    storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: match.range)
+                }
+            }
+        }
+
+        private func applyWikiLinks(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]"#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            for match in matches {
+                let fullRange = match.range
+                if match.numberOfRanges >= 3 && match.range(at: 2).location != NSNotFound {
+                    let aliasRange = match.range(at: 2)
+                    storage.addAttributes([
+                        .foregroundColor: NSColor.systemPurple,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: aliasRange)
+                } else {
+                    let linkRange = match.range(at: 1)
+                    storage.addAttributes([
+                        .foregroundColor: NSColor.systemPurple,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: linkRange)
+                }
+
+                let openBrackets = NSRange(location: fullRange.location, length: 2)
+                let closeBrackets = NSRange(location: fullRange.location + fullRange.length - 2, length: 2)
+                if isRangeOnCursorLine(fullRange, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: openBrackets)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: closeBrackets)
+                    if match.numberOfRanges >= 3 && match.range(at: 2).location != NSNotFound {
+                        let linkRange = match.range(at: 1)
+                        let pipeRange = NSRange(location: linkRange.location + linkRange.length, length: 1)
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: pipeRange)
+                    }
+                } else {
+                    hideSyntax(storage: storage, range: openBrackets)
+                    hideSyntax(storage: storage, range: closeBrackets)
+                    if match.numberOfRanges >= 3 && match.range(at: 2).location != NSNotFound {
+                        let linkRange = match.range(at: 1)
+                        let linkAndPipe = NSRange(location: linkRange.location, length: linkRange.length + 1)
+                        hideSyntax(storage: storage, range: linkAndPipe)
+                    }
+                }
+            }
+        }
+
+        private func applyEmbeds(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"!\[\[([^\]]+)\]\]"#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            for match in matches {
+                let fullRange = match.range
+                storage.addAttribute(.foregroundColor, value: NSColor.systemIndigo, range: fullRange)
+
+                let prefixRange = NSRange(location: fullRange.location, length: 3)
+                let suffixRange = NSRange(location: fullRange.location + fullRange.length - 2, length: 2)
+                if isRangeOnCursorLine(fullRange, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                } else {
+                    hideSyntax(storage: storage, range: prefixRange)
+                    hideSyntax(storage: storage, range: suffixRange)
+                }
+            }
+        }
+
+        private func applyInlineCode(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
             guard let regex = try? NSRegularExpression(pattern: #"(?<!`)`([^`]+)`(?!`)"#, options: []) else { return }
             let nsText = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -647,31 +839,19 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                     .font: monoFont,
                     .backgroundColor: NSColor.quaternaryLabelColor
                 ], range: match.range)
-                // Dim backticks
                 let prefixRange = NSRange(location: match.range.location, length: 1)
                 let suffixRange = NSRange(location: match.range.location + match.range.length - 1, length: 1)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                } else {
+                    hideSyntax(storage: storage, range: prefixRange)
+                    hideSyntax(storage: storage, range: suffixRange)
+                }
             }
         }
 
-        private func applyCodeBlocks(storage: NSTextStorage, text: String) {
-            guard let regex = try? NSRegularExpression(pattern: #"```[\w]*\n[\s\S]*?```"#, options: []) else { return }
-            let nsText = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
-
-            let monoFont = NSFont(name: parent.theme.previewCodeFontName, size: parent.theme.previewCodeFontSize)
-                ?? NSFont.monospacedSystemFont(ofSize: parent.theme.previewCodeFontSize, weight: .regular)
-
-            for match in matches {
-                storage.addAttributes([
-                    .font: monoFont,
-                    .backgroundColor: NSColor.quaternaryLabelColor
-                ], range: match.range)
-            }
-        }
-
-        private func applyLinks(storage: NSTextStorage, text: String) {
+        private func applyLinks(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
             guard let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#, options: []) else { return }
             let nsText = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -682,26 +862,137 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                     let urlRange = match.range(at: 2)
                     let urlString = nsText.substring(with: urlRange)
 
-                    // Style the link text
                     storage.addAttributes([
                         .foregroundColor: NSColor.controlAccentColor,
                         .underlineStyle: NSUnderlineStyle.single.rawValue
                     ], range: textRange)
 
-                    // Add link attribute
                     if let url = URL(string: urlString) {
                         storage.addAttribute(.link, value: url, range: textRange)
                     }
 
-                    // Dim the brackets and URL portion
                     let openBracket = NSRange(location: match.range.location, length: 1)
                     let closeBracketAndUrl = NSRange(
                         location: textRange.location + textRange.length,
                         length: match.range.length - textRange.length - 1
                     )
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: openBracket)
-                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: closeBracketAndUrl)
+                    if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: openBracket)
+                        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: closeBracketAndUrl)
+                    } else {
+                        hideSyntax(storage: storage, range: openBracket)
+                        hideSyntax(storage: storage, range: closeBracketAndUrl)
+                    }
                 }
+            }
+        }
+
+        private func applyFootnotes(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"\[\^([^\]]+)\]"#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            for match in matches {
+                storage.addAttributes([
+                    .foregroundColor: NSColor.systemOrange,
+                    .font: NSFont.systemFont(ofSize: parent.theme.previewFontSize * 0.8)
+                ], range: match.range)
+                storage.addAttribute(.baselineOffset, value: 4, range: match.range)
+            }
+        }
+
+        private func applyInlineMath(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"(?<!\$)\$([^$\n]+)\$(?!\$)"#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            let mathFont = NSFont(name: "Menlo", size: parent.theme.previewFontSize)
+                ?? NSFont.monospacedSystemFont(ofSize: parent.theme.previewFontSize, weight: .regular)
+
+            for match in matches {
+                storage.addAttributes([
+                    .font: mathFont,
+                    .foregroundColor: NSColor.systemGreen
+                ], range: match.range)
+                let prefixRange = NSRange(location: match.range.location, length: 1)
+                let suffixRange = NSRange(location: match.range.location + match.range.length - 1, length: 1)
+                if isRangeOnCursorLine(match.range, cursorLineRange: cursorLineRange) {
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: prefixRange)
+                    storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: suffixRange)
+                } else {
+                    hideSyntax(storage: storage, range: prefixRange)
+                    hideSyntax(storage: storage, range: suffixRange)
+                }
+            }
+        }
+
+        private func applyBlockMath(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            guard let regex = try? NSRegularExpression(pattern: #"\$\$\n([\s\S]*?)\n\$\$"#, options: []) else { return }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+
+            let mathFont = NSFont(name: "Menlo", size: parent.theme.previewFontSize)
+                ?? NSFont.monospacedSystemFont(ofSize: parent.theme.previewFontSize, weight: .regular)
+
+            for match in matches {
+                storage.addAttributes([
+                    .font: mathFont,
+                    .foregroundColor: NSColor.systemGreen,
+                    .backgroundColor: NSColor.quaternaryLabelColor
+                ], range: match.range)
+            }
+        }
+
+        private func applyTableStyling(storage: NSTextStorage, text: String, cursorLineRange: NSRange) {
+            let lines = text.components(separatedBy: "\n")
+            var location = 0
+            let monoFont = NSFont(name: parent.theme.previewCodeFontName, size: parent.theme.previewFontSize - 1)
+                ?? NSFont.monospacedSystemFont(ofSize: parent.theme.previewFontSize - 1, weight: .regular)
+
+            var i = 0
+            while i < lines.count {
+                let line = lines[i]
+                let lineRange = NSRange(location: location, length: (line as NSString).length)
+
+                // Detect table: line starts and ends with | or next line is separator
+                if line.hasPrefix("|") && line.hasSuffix("|") {
+                    // Check if this is part of a table block
+                    let isHeaderSeparator = line.range(of: #"^\|[\s\-:|]+\|$"#, options: .regularExpression) != nil
+                    let nextLineIsSeparator = (i + 1 < lines.count) &&
+                        lines[i + 1].range(of: #"^\|[\s\-:|]+\|$"#, options: .regularExpression) != nil
+                    let prevLineIsTable = (i > 0) && lines[i - 1].hasPrefix("|") && lines[i - 1].hasSuffix("|")
+
+                    if isHeaderSeparator || nextLineIsSeparator || prevLineIsTable {
+                        // Apply monospace font for alignment
+                        storage.addAttributes([
+                            .font: monoFont,
+                            .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.3)
+                        ], range: lineRange)
+
+                        // Style separator line (|---|---|)
+                        if isHeaderSeparator {
+                            storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: lineRange)
+                        }
+
+                        // Style pipe characters
+                        let nsLine = line as NSString
+                        for charIdx in 0..<nsLine.length {
+                            if nsLine.character(at: charIdx) == Character("|").asciiValue! {
+                                let pipeRange = NSRange(location: location + charIdx, length: 1)
+                                storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.6), range: pipeRange)
+                            }
+                        }
+
+                        // Bold the header row (first row before separator)
+                        if nextLineIsSeparator {
+                            let boldFont = NSFont.monospacedSystemFont(ofSize: parent.theme.previewFontSize - 1, weight: .bold)
+                            storage.addAttribute(.font, value: boldFont, range: lineRange)
+                        }
+                    }
+                }
+
+                location += (line as NSString).length + 1
+                i += 1
             }
         }
     }

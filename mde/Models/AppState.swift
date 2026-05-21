@@ -51,7 +51,7 @@ struct WorkspaceFolder: Identifiable, Equatable, Codable {
     }
 
     static func == (lhs: WorkspaceFolder, rhs: WorkspaceFolder) -> Bool {
-        lhs.url == rhs.url
+        lhs.id == rhs.id && lhs.url == rhs.url && lhs.isExpanded == rhs.isExpanded
     }
 }
 
@@ -164,6 +164,33 @@ class AppState: ObservableObject {
             workspaceFolders[idx].isExpanded.toggle()
             saveWorkspaceFolders()
         }
+    }
+
+    func toggleFileItemExpanded(_ item: FileItem) {
+        for folderURL in folderFileTrees.keys {
+            if var items = folderFileTrees[folderURL] {
+                if toggleExpanded(url: item.url, in: &items) {
+                    objectWillChange.send()
+                    folderFileTrees[folderURL] = items
+                    return
+                }
+            }
+        }
+    }
+
+    private func toggleExpanded(url: URL, in items: inout [FileItem]) -> Bool {
+        for i in items.indices {
+            if items[i].url == url {
+                items[i].isExpanded.toggle()
+                return true
+            }
+            if items[i].children != nil {
+                if toggleExpanded(url: url, in: &items[i].children!) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func refreshAllFolderTrees() {
