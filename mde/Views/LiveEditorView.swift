@@ -100,7 +100,8 @@ struct LiveEditorView: View {
                         RawCodeEditor(
                             text: $appState.currentContent,
                             theme: appState.theme,
-                            formattingAction: $appState.formattingAction
+                            formattingAction: $appState.formattingAction,
+                            isDark: appState.preferredColorScheme == .dark
                         )
                     }
 
@@ -234,6 +235,7 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
     @Binding var formattingAction: MarkdownFormatting?
     @Binding var cursorLineRect: CGRect
     @Binding var isOnEmptyLine: CGFloat?
+    var isDark: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -276,6 +278,16 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? LiveMarkdownNSTextView else { return }
+
+        // Sync appearance for dark mode
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if scrollView.appearance?.name != targetAppearance?.name {
+            scrollView.appearance = targetAppearance
+            textView.appearance = targetAppearance
+            textView.backgroundColor = NSColor.textBackgroundColor
+            scrollView.backgroundColor = NSColor.textBackgroundColor
+            context.coordinator.applyMarkdownStyling()
+        }
 
         if textView.string != text {
             let selectedRanges = textView.selectedRanges
@@ -1340,6 +1352,7 @@ struct RawCodeEditor: NSViewRepresentable {
     @Binding var text: String
     var theme: Theme
     @Binding var formattingAction: MarkdownFormatting?
+    var isDark: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1382,6 +1395,17 @@ struct RawCodeEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
+
+        // Sync appearance for dark mode
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if scrollView.appearance?.name != targetAppearance?.name {
+            scrollView.appearance = targetAppearance
+            textView.appearance = targetAppearance
+            // Force dynamic colors to re-resolve
+            textView.backgroundColor = NSColor.textBackgroundColor
+            scrollView.backgroundColor = NSColor.textBackgroundColor
+            textView.textColor = NSColor.textColor
+        }
 
         if textView.string != text {
             let ranges = textView.selectedRanges

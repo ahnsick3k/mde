@@ -24,7 +24,11 @@ struct WYSIWYGEditor: NSViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        webView.setValue(false, forKey: "drawsBackground")
+
+        // Let the web content handle its own background to prevent scroll artifacts
+        // Don't set drawsBackground=false; HTML manages bg via CSS variables
+        webView.wantsLayer = true
+        webView.layer?.backgroundColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1).cgColor : NSColor.white.cgColor
 
         let html = generateEditorHTML()
         webView.loadHTMLString(html, baseURL: nil)
@@ -51,6 +55,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         if darkChanged {
             coordinator.lastDark = isDark
             webView.evaluateJavaScript("setTheme(\(isDark))")
+            webView.layer?.backgroundColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1).cgColor : NSColor.white.cgColor
         }
 
         // Handle formatting action
@@ -267,7 +272,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
         </style>
         </head>
-        <body>
+        <body class="\(isDark ? "dark" : "")">
         <div id="editor" contenteditable="true" spellcheck="true"></div>
 
         <script>
