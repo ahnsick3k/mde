@@ -569,6 +569,7 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                     bqStyle.firstLineHeadIndent = 20
                     storage.addAttributes([
                         .foregroundColor: NSColor.secondaryLabelColor,
+                        .backgroundColor: NSColor.gray.withAlphaComponent(0.06),
                         .paragraphStyle: bqStyle
                     ], range: lineRange)
                     let prefixRange = NSRange(location: location, length: 2)
