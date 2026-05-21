@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CB2C6D2A39E24F58BE004FB6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C8432E03081C46839F6ACB97 /* Assets.xcassets */; };
 		07AF56176C5FADA211D81540 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AC67EB673727CB0996F65FB /* Theme.swift */; };
 		099AB8D22B4483A194FE2B04 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1877E9EB1E815DBD679F2D /* ContentView.swift */; };
 		33B4B06EB4BA7DEA32507155 /* mdeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */; };
@@ -19,6 +20,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		C8432E03081C46839F6ACB97 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0AE8172A815058283598A24E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		281CDAD335C1EEA96173F3A4 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		37B37C9B6C672BB25571F917 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -78,7 +80,8 @@
 				C094A90EAD60CA4B9229D3A0 /* Resources */,
 				181D459664CF97646D3487BD /* Services */,
 				0B99CCE189BAC2BB06515615 /* Views */,
-			);
+							C8432E03081C46839F6ACB97 /* Assets.xcassets */,
+);
 			path = mde;
 			sourceTree = "<group>";
 		};
@@ -106,6 +109,7 @@
 			buildConfigurationList = 429CD7ED472755B1E6FEBE99 /* Build configuration list for PBXNativeTarget "mde" */;
 			buildPhases = (
 				1184D696FAF59146D9345FAE /* Sources */,
+				FE1ACFF31AAA46C3A5C3C275 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -171,6 +175,17 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXResourcesBuildPhase section */
+		FE1ACFF31AAA46C3A5C3C275 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CB2C6D2A39E24F58BE004FB6 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin XCBuildConfiguration section */
 		106F5A5B23628E286AA108A2 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -234,6 +249,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
@@ -253,6 +269,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
