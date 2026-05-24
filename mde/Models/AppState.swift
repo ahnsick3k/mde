@@ -331,10 +331,15 @@ class AppState: ObservableObject {
 
     func saveCurrentFile() {
         guard let file = selectedFile, !file.isDirectory else { return }
-        try? currentContent.write(to: file.url, atomically: true, encoding: .utf8)
-        isEdited = false
-        if let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) {
-            openTabs[idx].isEdited = false
+        // Request latest content from editor (flushes pending JS debounce)
+        NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
+        // Save after brief delay to allow JS→Swift content flush
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
+            try? self.currentContent.write(to: file.url, atomically: true, encoding: .utf8)
+            self.isEdited = false
+            if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
+                self.openTabs[idx].isEdited = false
+            }
         }
     }
 

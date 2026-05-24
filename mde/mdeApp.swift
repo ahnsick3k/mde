@@ -273,4 +273,5 @@ extension Notification.Name {
     static let mdeZoom = Notification.Name("mdeZoom")
     static let mdeCloseTab = Notification.Name("mdeCloseTab")
     static let mdeSwitchTab = Notification.Name("mdeSwitchTab")
+    static let mdeFlushContent = Notification.Name("mdeFlushContent")
 }

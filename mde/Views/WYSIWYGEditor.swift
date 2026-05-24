@@ -99,10 +99,36 @@ struct WYSIWYGEditor: NSViewRepresentable {
         var lastSentMarkdown = ""
         var lastDark = false
         private var isReceivingUpdate = false
+        private var flushObserver: Any?
 
         init(_ parent: WYSIWYGEditor) {
             self.parent = parent
             self.lastDark = parent.isDark
+            super.init()
+            // Listen for flush requests (triggered before save)
+            flushObserver = NotificationCenter.default.addObserver(
+                forName: .mdeFlushContent, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.flushContent()
+            }
+        }
+
+        deinit {
+            if let obs = flushObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        /// Immediately fetch current markdown from WebView and update binding
+        func flushContent() {
+            guard isReady, let webView = webView else { return }
+            webView.evaluateJavaScript("getMarkdown()") { [weak self] result, _ in
+                guard let self = self, let md = result as? String else { return }
+                self.lastSentMarkdown = md
+                DispatchQueue.main.async {
+                    self.parent.markdown = md
+                }
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
