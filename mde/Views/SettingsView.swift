@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject var appState: AppState
+    @StateObject private var appState = AppState()
     @State private var selectedTab = 0
 
     var body: some View {
@@ -18,12 +18,17 @@ struct SettingsView: View {
                 .tabItem { Label("Preview", systemImage: "eye") }
                 .tag(2)
 
+            ShortcutsSettings()
+                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tag(3)
+
             ThemePresetsView()
                 .tabItem { Label("Presets", systemImage: "swatchpalette") }
-                .tag(3)
+                .tag(4)
         }
+        .environmentObject(appState)
         .padding(20)
-        .frame(width: 480, height: 400)
+        .frame(width: 520, height: 460)
     }
 }
 
@@ -228,6 +233,264 @@ struct ThemePresetsView: View {
         }
         .formStyle(.grouped)
     }
+}
+
+// MARK: - Shortcuts Settings
+
+struct ShortcutsSettings: View {
+    @EnvironmentObject var appState: AppState
+    @StateObject private var shortcutStore = ShortcutStore.shared
+
+    var body: some View {
+        Form {
+            Section("File") {
+                EditableShortcutRow(action: .newFile, store: shortcutStore)
+                EditableShortcutRow(action: .openFolder, store: shortcutStore)
+                EditableShortcutRow(action: .save, store: shortcutStore)
+                EditableShortcutRow(action: .closeTab, store: shortcutStore)
+                EditableShortcutRow(action: .closeWindow, store: shortcutStore)
+            }
+
+            Section("Format") {
+                EditableShortcutRow(action: .bold, store: shortcutStore)
+                EditableShortcutRow(action: .italic, store: shortcutStore)
+                EditableShortcutRow(action: .strikethrough, store: shortcutStore)
+                EditableShortcutRow(action: .codeInline, store: shortcutStore)
+                EditableShortcutRow(action: .codeBlock, store: shortcutStore)
+                EditableShortcutRow(action: .link, store: shortcutStore)
+            }
+
+            Section("View") {
+                EditableShortcutRow(action: .toggleSidebar, store: shortcutStore)
+                EditableShortcutRow(action: .zoomIn, store: shortcutStore)
+                EditableShortcutRow(action: .zoomOut, store: shortcutStore)
+                EditableShortcutRow(action: .actualSize, store: shortcutStore)
+            }
+
+            Section("General") {
+                Toggle("Auto-save on tab switch", isOn: $appState.autoSaveOnSwitch)
+                Toggle("Confirm before closing edited tab", isOn: $appState.confirmCloseEditedTab)
+                Toggle("Restore tabs on launch", isOn: $appState.restoreTabsOnLaunch)
+
+                Picker("Default editor mode", selection: $appState.defaultEditorMode) {
+                    Text("Edit (WYSIWYG)").tag(0)
+                    Text("Code").tag(1)
+                }
+            }
+
+            Section {
+                HStack {
+                    Spacer()
+                    Button("Reset All Shortcuts") {
+                        shortcutStore.resetAll()
+                    }
+                    .foregroundColor(.red)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Shortcut Action Definitions
+
+enum ShortcutAction: String, CaseIterable {
+    case newFile, openFolder, save, closeTab, closeWindow
+    case bold, italic, strikethrough, codeInline, codeBlock, link
+    case toggleSidebar, zoomIn, zoomOut, actualSize
+
+    var label: String {
+        switch self {
+        case .newFile: return "New File"
+        case .openFolder: return "Open Folder"
+        case .save: return "Save"
+        case .closeTab: return "Close Tab"
+        case .closeWindow: return "Close Window"
+        case .bold: return "Bold"
+        case .italic: return "Italic"
+        case .strikethrough: return "Strikethrough"
+        case .codeInline: return "Code Inline"
+        case .codeBlock: return "Code Block"
+        case .link: return "Link"
+        case .toggleSidebar: return "Toggle Sidebar"
+        case .zoomIn: return "Zoom In"
+        case .zoomOut: return "Zoom Out"
+        case .actualSize: return "Actual Size"
+        }
+    }
+
+    var defaultBinding: ShortcutBinding {
+        switch self {
+        case .newFile: return ShortcutBinding(key: "n", modifiers: [.command, .shift])
+        case .openFolder: return ShortcutBinding(key: "o", modifiers: [.command, .shift])
+        case .save: return ShortcutBinding(key: "s", modifiers: [.command])
+        case .closeTab: return ShortcutBinding(key: "w", modifiers: [.command])
+        case .closeWindow: return ShortcutBinding(key: "w", modifiers: [.command, .shift])
+        case .bold: return ShortcutBinding(key: "b", modifiers: [.command])
+        case .italic: return ShortcutBinding(key: "i", modifiers: [.command])
+        case .strikethrough: return ShortcutBinding(key: "d", modifiers: [.command, .shift])
+        case .codeInline: return ShortcutBinding(key: "e", modifiers: [.command])
+        case .codeBlock: return ShortcutBinding(key: "e", modifiers: [.command, .shift])
+        case .link: return ShortcutBinding(key: "k", modifiers: [.command])
+        case .toggleSidebar: return ShortcutBinding(key: "\\", modifiers: [.command])
+        case .zoomIn: return ShortcutBinding(key: "+", modifiers: [.command])
+        case .zoomOut: return ShortcutBinding(key: "-", modifiers: [.command])
+        case .actualSize: return ShortcutBinding(key: "0", modifiers: [.command])
+        }
+    }
+}
+
+// MARK: - Shortcut Binding Model
+
+struct ShortcutBinding: Codable, Equatable {
+    var key: String
+    var modifiers: [ModifierKey]
+
+    enum ModifierKey: String, Codable {
+        case command, shift, option, control
+    }
+
+    var displayString: String {
+        var parts: [String] = []
+        if modifiers.contains(.control) { parts.append("⌃") }
+        if modifiers.contains(.option) { parts.append("⌥") }
+        if modifiers.contains(.shift) { parts.append("⇧") }
+        if modifiers.contains(.command) { parts.append("⌘") }
+        parts.append(key.uppercased())
+        return parts.joined()
+    }
+}
+
+// MARK: - Shortcut Store
+
+class ShortcutStore: ObservableObject {
+    static let shared = ShortcutStore()
+
+    @Published var bindings: [String: ShortcutBinding] = [:]
+
+    private let storageKey = "mde_shortcut_bindings"
+
+    init() {
+        load()
+    }
+
+    func binding(for action: ShortcutAction) -> ShortcutBinding {
+        bindings[action.rawValue] ?? action.defaultBinding
+    }
+
+    func setBinding(_ binding: ShortcutBinding, for action: ShortcutAction) {
+        bindings[action.rawValue] = binding
+        save()
+    }
+
+    func resetAll() {
+        bindings = [:]
+        save()
+    }
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([String: ShortcutBinding].self, from: data) else { return }
+        bindings = decoded
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(bindings) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+        objectWillChange.send()
+    }
+}
+
+// MARK: - Editable Shortcut Row
+
+struct EditableShortcutRow: View {
+    let action: ShortcutAction
+    @ObservedObject var store: ShortcutStore
+    @State private var isRecording = false
+
+    var body: some View {
+        HStack {
+            Text(action.label)
+            Spacer()
+            if isRecording {
+                Text("Press shortcut…")
+                    .font(.system(size: 12))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(Color.accentColor, lineWidth: 1)
+                    )
+                    .background(KeyRecorderView { binding in
+                        if let binding = binding {
+                            store.setBinding(binding, for: action)
+                        }
+                        isRecording = false
+                    })
+            } else {
+                Text(store.binding(for: action).displayString)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .onTapGesture { isRecording = true }
+            }
+        }
+    }
+}
+
+// MARK: - Key Recorder (NSEvent based)
+
+struct KeyRecorderView: NSViewRepresentable {
+    let onRecord: (ShortcutBinding?) -> Void
+
+    func makeNSView(context: Context) -> KeyRecorderNSView {
+        let view = KeyRecorderNSView()
+        view.onRecord = onRecord
+        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: KeyRecorderNSView, context: Context) {}
+}
+
+class KeyRecorderNSView: NSView {
+    var onRecord: ((ShortcutBinding?) -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        guard let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty else {
+            onRecord?(nil)
+            return
+        }
+
+        var modifiers: [ShortcutBinding.ModifierKey] = []
+        if event.modifierFlags.contains(.command) { modifiers.append(.command) }
+        if event.modifierFlags.contains(.shift) { modifiers.append(.shift) }
+        if event.modifierFlags.contains(.option) { modifiers.append(.option) }
+        if event.modifierFlags.contains(.control) { modifiers.append(.control) }
+
+        // Require at least ⌘
+        guard modifiers.contains(.command) else {
+            if event.keyCode == 53 { // Escape
+                onRecord?(nil)
+            }
+            return
+        }
+
+        let key = chars.count == 1 ? chars : String(chars.first!)
+        let binding = ShortcutBinding(key: key, modifiers: modifiers)
+        onRecord?(binding)
+    }
+
+    override func flagsChanged(with event: NSEvent) {}
 }
 
 // MARK: - Color Extension

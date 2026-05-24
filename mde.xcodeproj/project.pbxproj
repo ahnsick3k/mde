@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		CB2C6D2A39E24F58BE004FB6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C8432E03081C46839F6ACB97 /* Assets.xcassets */; };
 		07AF56176C5FADA211D81540 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AC67EB673727CB0996F65FB /* Theme.swift */; };
 		099AB8D22B4483A194FE2B04 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1877E9EB1E815DBD679F2D /* ContentView.swift */; };
 		33B4B06EB4BA7DEA32507155 /* mdeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */; };
@@ -17,10 +16,10 @@
 		9B144E648D7A813C51E5E87B /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCBCB50F48D84F8299B85831 /* SidebarView.swift */; };
 		A9160A71C6A0237DD2CBBEC0 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281CDAD335C1EEA96173F3A4 /* AppState.swift */; };
 		BFC1083A432EDD7E442CA9F1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE8172A815058283598A24E /* SettingsView.swift */; };
+		FAB9DEA31BFF0DE02B23F6C4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D5BA5ACC82E1B2CDADCFC836 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		C8432E03081C46839F6ACB97 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0AE8172A815058283598A24E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		281CDAD335C1EEA96173F3A4 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		37B37C9B6C672BB25571F917 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -29,6 +28,7 @@
 		92B13BDA05BC0282797E2966 /* FileItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileItem.swift; sourceTree = "<group>"; };
 		9E1877E9EB1E815DBD679F2D /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WYSIWYGEditor.swift; sourceTree = "<group>"; };
+		D5BA5ACC82E1B2CDADCFC836 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E557DE4130C1F0DAD258D94A /* mde.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = mde.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = mdeApp.swift; sourceTree = "<group>"; };
 		FCBCB50F48D84F8299B85831 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
@@ -74,14 +74,14 @@
 		77B066F81814397C4843E313 /* mde */ = {
 			isa = PBXGroup;
 			children = (
+				D5BA5ACC82E1B2CDADCFC836 /* Assets.xcassets */,
 				9E1877E9EB1E815DBD679F2D /* ContentView.swift */,
 				F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */,
 				3F9533BAFFC571F5ED440539 /* Models */,
 				C094A90EAD60CA4B9229D3A0 /* Resources */,
 				181D459664CF97646D3487BD /* Services */,
 				0B99CCE189BAC2BB06515615 /* Views */,
-							C8432E03081C46839F6ACB97 /* Assets.xcassets */,
-);
+			);
 			path = mde;
 			sourceTree = "<group>";
 		};
@@ -109,7 +109,7 @@
 			buildConfigurationList = 429CD7ED472755B1E6FEBE99 /* Build configuration list for PBXNativeTarget "mde" */;
 			buildPhases = (
 				1184D696FAF59146D9345FAE /* Sources */,
-				FE1ACFF31AAA46C3A5C3C275 /* Resources */,
+				09F28B54F560546F0D524655 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -156,6 +156,17 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		09F28B54F560546F0D524655 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FAB9DEA31BFF0DE02B23F6C4 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		1184D696FAF59146D9345FAE /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -174,17 +185,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
-
-/* Begin PBXResourcesBuildPhase section */
-		FE1ACFF31AAA46C3A5C3C275 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				CB2C6D2A39E24F58BE004FB6 /* Assets.xcassets in Resources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXResourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		106F5A5B23628E286AA108A2 /* Release */ = {
@@ -249,7 +249,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
@@ -258,7 +257,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ahnsick.mde;
-				PRODUCT_NAME = mde;
+				PRODUCT_NAME = MDE;
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -269,7 +268,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = mde/Resources/Info.plist;
@@ -278,7 +276,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ahnsick.mde;
-				PRODUCT_NAME = mde;
+				PRODUCT_NAME = MDE;
 				SDKROOT = macosx;
 			};
 			name = Debug;

@@ -25,10 +25,11 @@ struct WYSIWYGEditor: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
 
-        // Let the web content handle its own background to prevent scroll artifacts
-        // Don't set drawsBackground=false; HTML manages bg via CSS variables
-        webView.wantsLayer = true
-        webView.layer?.backgroundColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1).cgColor : NSColor.white.cgColor
+        // Transparent WKWebView — HTML CSS handles all background colors
+        webView.setValue(false, forKey: "drawsBackground")
+        // Set underpage color for overscroll/rubber-banding area
+        let bgColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : NSColor.white
+        webView.underPageBackgroundColor = bgColor
 
         let html = generateEditorHTML()
         webView.loadHTMLString(html, baseURL: nil)
@@ -43,11 +44,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
         // Update content if changed externally
         if coordinator.isReady && markdown != coordinator.lastSentMarkdown {
             coordinator.lastSentMarkdown = markdown
-            let escaped = markdown
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "`", with: "\\`")
-                .replacingOccurrences(of: "$", with: "\\$")
-            webView.evaluateJavaScript("setMarkdown(`\(escaped)`)")
+            if let jsonData = try? JSONEncoder().encode(markdown),
+               let jsonString = String(data: jsonData, encoding: .utf8) {
+                webView.evaluateJavaScript("setMarkdown(\(jsonString))")
+            }
         }
 
         // Update theme
@@ -55,7 +55,8 @@ struct WYSIWYGEditor: NSViewRepresentable {
         if darkChanged {
             coordinator.lastDark = isDark
             webView.evaluateJavaScript("setTheme(\(isDark))")
-            webView.layer?.backgroundColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1).cgColor : NSColor.white.cgColor
+            let bgColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : NSColor.white
+            webView.underPageBackgroundColor = bgColor
         }
 
         // Handle formatting action
@@ -108,11 +109,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
             if message.name == "ready" {
                 isReady = true
                 lastSentMarkdown = parent.markdown
-                let escaped = parent.markdown
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "`", with: "\\`")
-                    .replacingOccurrences(of: "$", with: "\\$")
-                webView?.evaluateJavaScript("setMarkdown(`\(escaped)`)")
+                if let jsonData = try? JSONEncoder().encode(parent.markdown),
+                   let jsonString = String(data: jsonData, encoding: .utf8) {
+                    webView?.evaluateJavaScript("setMarkdown(\(jsonString))")
+                }
                 webView?.evaluateJavaScript("setTheme(\(parent.isDark))")
             } else if message.name == "contentChanged" {
                 guard let md = message.body as? String else { return }
@@ -133,7 +133,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
     private func generateEditorHTML() -> String {
         return """
         <!DOCTYPE html>
-        <html>
+        <html class="\(isDark ? "dark" : "")">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -145,21 +145,28 @@ struct WYSIWYGEditor: NSViewRepresentable {
             --border: #e0e0e0;
             --link: \(theme.accentColorHex);
             --blockquote-border: #ddd;
+            --blockquote-bg: rgba(0,0,0,0.03);
             --table-header-bg: #f0f0f0;
             --selection: \(theme.accentColorHex)22;
         }
-        .dark {
+        .dark, .dark:root {
             --bg: #1e1e1e;
             --fg: #d4d4d4;
             --code-bg: #2d2d2d;
             --border: #404040;
             --blockquote-border: #555;
+            --blockquote-bg: rgba(255,255,255,0.04);
             --table-header-bg: #2a2a2a;
             --selection: \(theme.accentColorHex)33;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        html, body {
-            height: 100%;
+        html {
+            min-height: 100%;
+            background: var(--bg);
+            color: var(--fg);
+        }
+        body {
+            min-height: 100%;
             background: var(--bg);
             color: var(--fg);
         }
@@ -170,7 +177,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
             padding: 32px 48px;
             max-width: \(Int(theme.previewMaxWidth))px;
             margin: 0 auto;
-            min-height: 100%;
+            min-height: 100vh;
             outline: none;
             word-wrap: break-word;
             overflow-wrap: break-word;
@@ -213,6 +220,8 @@ struct WYSIWYGEditor: NSViewRepresentable {
             margin: 1em 0;
             padding: 0.5em 1.2em;
             color: color-mix(in srgb, var(--fg) 70%, transparent);
+            background: var(--blockquote-bg);
+            border-radius: 4px;
         }
 
         /* Tables */
@@ -278,7 +287,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         <script>
         // ===== Markdown Parser =====
         function parseMarkdown(md) {
-            if (!md) return '';
+            if (!md) return '<p><br></p>';
             let html = '';
             const lines = md.split('\\n');
             let i = 0;
@@ -295,15 +304,14 @@ struct WYSIWYGEditor: NSViewRepresentable {
                         code += escapeHtml(lines[i]) + '\\n';
                         i++;
                     }
-                    i++; // skip closing ```
+                    if (i < lines.length) i++; // skip closing ```
                     html += `<pre><code class="language-${lang}">${code.trimEnd()}</code></pre>\\n`;
                     continue;
                 }
 
                 // Table
-                if (line.includes('|') && i + 1 < lines.length && /^\\|[\\s\\-:|]+\\|$/.test(lines[i+1])) {
+                if (line.includes('|') && line.trim().startsWith('|') && i + 1 < lines.length && /^\\|[\\s\\-:|]+\\|$/.test(lines[i+1])) {
                     html += renderTable(lines, i);
-                    // Skip table lines
                     while (i < lines.length && lines[i].includes('|') && lines[i].trim().startsWith('|')) { i++; }
                     continue;
                 }
@@ -318,17 +326,17 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 }
 
                 // Horizontal rule
-                if (/^(---|\\*\\*\\*|___)\\s*$/.test(line)) {
+                if (/^(---|\\*\\*\\*|___)\\s*$/.test(line.trim())) {
                     html += '<hr>\\n';
                     i++;
                     continue;
                 }
 
-                // Blockquote
-                if (line.startsWith('> ')) {
+                // Blockquote (supports empty > lines within block)
+                if (line.startsWith('>')) {
                     let bqContent = '';
-                    while (i < lines.length && lines[i].startsWith('> ')) {
-                        bqContent += lines[i].slice(2) + '\\n';
+                    while (i < lines.length && (lines[i].startsWith('> ') || lines[i] === '>')) {
+                        bqContent += (lines[i].startsWith('> ') ? lines[i].slice(2) : lines[i].slice(1)) + '\\n';
                         i++;
                     }
                     html += `<blockquote>${parseMarkdown(bqContent.trimEnd())}</blockquote>\\n`;
@@ -336,10 +344,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 }
 
                 // Task list
-                if (/^- \\[([ x])\\]/.test(line)) {
+                if (/^- \\[([ xX])\\]/.test(line)) {
                     html += '<ul class="task-list">\\n';
-                    while (i < lines.length && /^- \\[([ x])\\]/.test(lines[i])) {
-                        const checked = lines[i][3] === 'x';
+                    while (i < lines.length && /^- \\[([ xX])\\]/.test(lines[i])) {
+                        const checked = lines[i][3] === 'x' || lines[i][3] === 'X';
                         const text = lines[i].slice(6);
                         html += `<li><input type="checkbox" ${checked ? 'checked' : ''} onclick="toggleCheckbox(this)">${parseInline(text)}</li>\\n`;
                         i++;
@@ -349,10 +357,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 }
 
                 // Unordered list
-                if (/^[\\-\\*]\\s+/.test(line)) {
+                if (/^[\\-\\*\\+]\\s+/.test(line)) {
                     html += '<ul>\\n';
-                    while (i < lines.length && /^[\\-\\*]\\s+/.test(lines[i])) {
-                        const text = lines[i].replace(/^[\\-\\*]\\s+/, '');
+                    while (i < lines.length && /^[\\-\\*\\+]\\s+/.test(lines[i])) {
+                        const text = lines[i].replace(/^[\\-\\*\\+]\\s+/, '');
                         html += `<li>${parseInline(text)}</li>\\n`;
                         i++;
                     }
@@ -372,7 +380,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     continue;
                 }
 
-                // Empty line
+                // Empty line — use a single line break div for spacing
                 if (line.trim() === '') {
                     html += '<p><br></p>\\n';
                     i++;
@@ -570,7 +578,9 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         function setTheme(isDark) {
-            document.body.className = isDark ? 'dark' : '';
+            const cls = isDark ? 'dark' : '';
+            document.documentElement.className = cls;
+            document.body.className = cls;
         }
 
         function getMarkdown() {

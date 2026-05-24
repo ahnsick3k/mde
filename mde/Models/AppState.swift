@@ -57,7 +57,6 @@ struct WorkspaceFolder: Identifiable, Equatable, Codable {
 
 class AppState: ObservableObject {
     // MARK: - UI State
-    @Published var showSidebar = true
     @Published var showSettings = false
     @Published var sidebarVisibility: NavigationSplitViewVisibility = .automatic
     @Published var preferredColorScheme: ColorScheme? = nil
@@ -88,6 +87,15 @@ class AppState: ObservableObject {
     // MARK: - Editor State
     @Published var formattingAction: MarkdownFormatting?
     @Published var zoomLevel: CGFloat = 1.0
+
+    // MARK: - General Settings
+    @Published var autoSaveOnSwitch: Bool = true
+    @Published var confirmCloseEditedTab: Bool = false
+    @Published var restoreTabsOnLaunch: Bool = false
+    @Published var defaultEditorMode: Int = 0
+
+    // MARK: - Window Reference (for multi-window command routing)
+    weak var windowRef: NSWindow?
 
     func zoomIn() {
         zoomLevel = min(zoomLevel + 0.1, 3.0)
@@ -332,16 +340,27 @@ class AppState: ObservableObject {
 
     func createNewFile() {
         guard let root = rootDirectory else { return }
+        createNewFile(in: root)
+    }
+
+    func createNewFile(in directory: URL) {
         let name = "Untitled-\(Date().formatted(.dateTime.year().month().day().hour().minute().second())).md"
             .replacingOccurrences(of: " ", with: "-")
             .replacingOccurrences(of: ",", with: "")
-        let url = root.appendingPathComponent(name)
+        let url = directory.appendingPathComponent(name)
         FileManager.default.createFile(atPath: url.path, contents: nil)
         refreshFileTree()
-        refreshFolderTree(for: root)
-        if let newFile = findFileItem(url: url, in: fileTree) {
+        refreshFolderTree(for: directory)
+        if let newFile = findFileItem(url: url, in: fileTree) ?? findFileInFolderTrees(url: url) {
             selectFile(newFile)
         }
+    }
+
+    private func findFileInFolderTrees(url: URL) -> FileItem? {
+        for (_, items) in folderFileTrees {
+            if let found = findFileItem(url: url, in: items) { return found }
+        }
+        return nil
     }
 
     private func findFileItem(url: URL, in items: [FileItem]) -> FileItem? {
@@ -377,6 +396,39 @@ class AppState: ObservableObject {
         }
         refreshFileTree()
         refreshAllFolderTrees()
+    }
+
+    func renameFile(_ file: FileItem) {
+        let alert = NSAlert()
+        alert.messageText = "Rename"
+        alert.informativeText = "Enter a new name:"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = file.url.lastPathComponent
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let newName = input.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !newName.isEmpty, newName != file.url.lastPathComponent else { return }
+
+        let newURL = file.url.deletingLastPathComponent().appendingPathComponent(newName)
+        do {
+            try FileManager.default.moveItem(at: file.url, to: newURL)
+            refreshFileTree()
+            refreshAllFolderTrees()
+            // Update selection if renamed file was selected
+            if selectedFile?.url == file.url {
+                if let newFile = findFileInFolderTrees(url: newURL) ?? findFileItem(url: newURL, in: fileTree) {
+                    selectFile(newFile)
+                }
+            }
+        } catch {
+            let errAlert = NSAlert(error: error)
+            errAlert.runModal()
+        }
     }
 
     func moveFile(_ file: FileItem, to destinationDirectory: URL) {

@@ -31,63 +31,31 @@ struct LiveEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // File title bar
-            HStack {
-                if let file = appState.selectedFile {
-                    Image(systemName: file.icon)
-                        .foregroundColor(.secondary)
-                    Text(file.name)
-                        .font(.system(size: 12, weight: .medium))
-                    if appState.isEdited {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                    }
-                } else {
+            // Tab bar (matches sidebar "Documents" header height)
+            if !appState.openTabs.isEmpty {
+                TabBarView()
+                    .frame(height: 38)
+            } else {
+                HStack {
                     Text("No file selected")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
+                    Spacer()
                 }
-                Spacer()
-
-                Text("\(appState.currentContent.split(separator: " ").count) words")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-
-                // Dark/Light toggle
-                Toggle(isOn: Binding(
-                    get: { appState.preferredColorScheme == .dark },
-                    set: { isDark in
-                        appState.preferredColorScheme = isDark ? .dark : .light
-                        appState.theme.appearance = isDark ? .dark : .light
-                    }
-                )) {
-                    Image(systemName: appState.preferredColorScheme == .dark ? "moon.fill" : "sun.max.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .help(appState.preferredColorScheme == .dark ? "Switch to Light" : "Switch to Dark")
-
-                // Editor mode picker
-                Picker("", selection: $editorMode) {
-                    ForEach(EditorMode.allCases, id: \.rawValue) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 120)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .windowBackgroundColor))
 
             Divider()
 
             // Editor content
-            if appState.selectedFile != nil && !(appState.selectedFile!.isDirectory) {
+            if let file = appState.selectedFile, !file.isDirectory {
                 ZStack(alignment: .topLeading) {
+                    // Background matching dark/light mode
+                    Color(nsColor: .textBackgroundColor)
+                        .ignoresSafeArea()
+
                     switch editorMode {
                     case .edit:
                         WYSIWYGEditor(
@@ -139,6 +107,31 @@ struct LiveEditorView: View {
                 .background(Color(nsColor: .textBackgroundColor))
             }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                Picker("", selection: Binding(
+                    get: { appState.preferredColorScheme == .dark ? 1 : 0 },
+                    set: { val in
+                        let isDark = val == 1
+                        appState.preferredColorScheme = isDark ? .dark : .light
+                        appState.theme.appearance = isDark ? .dark : .light
+                    }
+                )) {
+                    Text("Light").tag(0)
+                    Text("Dark").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 110)
+
+                Picker("", selection: $editorMode) {
+                    ForEach(EditorMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 120)
+            }
+        }
         .onChange(of: floatingMenuPosition) { _ in
             isFloatingMenuExpanded = false
         }
@@ -165,6 +158,72 @@ struct LiveEditorView: View {
             let markdown = "\n![image](\(url.path))\n"
             appState.currentContent.append(markdown)
         }
+    }
+}
+
+// MARK: - Tab Bar
+
+struct TabBarView: View {
+    @EnvironmentObject var appState: AppState
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                ForEach(appState.openTabs) { tab in
+                    TabItemView(tab: tab)
+                }
+            }
+            .padding(2)
+        }
+        .frame(height: 38)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+struct TabItemView: View {
+    @EnvironmentObject var appState: AppState
+    let tab: OpenTab
+    @State private var isHovered = false
+
+    private var isActive: Bool {
+        appState.activeTabId == tab.id
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: tab.file.icon)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+
+            Text(tab.file.name)
+                .font(.system(size: 11, weight: isActive ? .medium : .regular))
+                .lineLimit(1)
+
+            if tab.isEdited {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 5, height: 5)
+            }
+
+            // Close button
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundColor(.secondary)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+                .onTapGesture { appState.closeTab(tab) }
+                .opacity(isHovered || isActive ? 1 : 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(isActive ? Color.accentColor.opacity(0.12) :
+                      isHovered ? Color.primary.opacity(0.04) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { appState.switchToTab(tab) }
     }
 }
 
@@ -581,7 +640,7 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                     bqStyle.firstLineHeadIndent = 20
                     storage.addAttributes([
                         .foregroundColor: NSColor.secondaryLabelColor,
-                        .backgroundColor: NSColor.gray.withAlphaComponent(0.06),
+                        .backgroundColor: NSColor.gray.withAlphaComponent(0.12),
                         .paragraphStyle: bqStyle
                     ], range: lineRange)
                     let prefixRange = NSRange(location: location, length: 2)
@@ -1086,9 +1145,11 @@ struct MarkdownRenderedPreview: NSViewRepresentable {
             pre code { background: none; padding: 0; font-size: \(theme.previewCodeFontSize)px; }
             blockquote {
                 border-left: 3px solid \(blockquoteBorder);
-                padding-left: 16px;
+                padding: 0.5em 16px;
                 color: \(isDark ? "#aaaaaa" : "#666666");
                 margin: 0.5em 0;
+                background: \(codeBackground);
+                border-radius: 4px;
             }
             hr { border: none; border-top: 1px solid \(blockquoteBorder); margin: 1.5em 0; }
             a { color: \(linkColor); text-decoration: none; }

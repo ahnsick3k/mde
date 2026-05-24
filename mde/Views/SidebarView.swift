@@ -26,14 +26,14 @@ struct SidebarView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
                 .help("Sort Files")
 
                 Button(action: { appState.createNewFile() }) {
-                    Image(systemName: "plus")
+                    Image(systemName: "plus.square.on.square")
                         .font(.system(size: 12))
                 }
                 .buttonStyle(.plain)
@@ -47,7 +47,7 @@ struct SidebarView: View {
                 .help("Add Folder")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .frame(height: 38)
 
             Divider()
 
@@ -123,6 +123,9 @@ struct WorkspaceFolderSection: View {
                 appState.toggleFolderExpanded(folder)
             }
             .contextMenu {
+                Button("New File") {
+                    appState.createNewFile(in: folder.url)
+                }
                 Button("Refresh") {
                     appState.refreshFolderTree(for: folder.url)
                 }
@@ -216,6 +219,9 @@ struct FileTreeRow: View {
             }
         }
         .contextMenu {
+            Button("Rename...") {
+                appState.renameFile(item)
+            }
             Button("Show in Finder") {
                 NSWorkspace.shared.selectFile(item.url.path, inFileViewerRootedAtPath: "")
             }
