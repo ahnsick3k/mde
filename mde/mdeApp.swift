@@ -18,6 +18,17 @@ struct mdeApp: App {
                     NotificationCenter.default.post(name: .mdeSave, object: nil)
                 }
                 .keyboardShortcut("s", modifiers: .command)
+
+                Menu("Export") {
+                    Button("PDF") {
+                        NotificationCenter.default.post(name: .mdeExport, object: ExportService.Format.pdf.rawValue)
+                    }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                    Button("HTML") {
+                        NotificationCenter.default.post(name: .mdeExport, object: ExportService.Format.html.rawValue)
+                    }
+                }
                 
                 Divider()
                 
@@ -43,6 +54,18 @@ struct mdeApp: App {
                     NotificationCenter.default.post(name: .mdeOpenFolder, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+            }
+
+            CommandGroup(replacing: .textEditing) {
+                Button("Find...") {
+                    NotificationCenter.default.post(name: .mdeShowFind, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("Find and Replace...") {
+                    NotificationCenter.default.post(name: .mdeShowFindReplace, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
             }
 
             CommandMenu("Format") {
@@ -85,8 +108,7 @@ struct mdeApp: App {
                 Button("Code Block") {
                     NotificationCenter.default.post(name: .mdeFormat, object: MarkdownFormatting.codeBlock)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-
+ 
                 Divider()
 
                 Button("Bullet List") {
@@ -132,11 +154,30 @@ struct mdeApp: App {
 
             // Settings menu is provided by the Settings scene below
 
+            CommandMenu("Navigate") {
+                Button("Quick Open") {
+                    NotificationCenter.default.post(name: .mdeQuickOpen, object: nil)
+                }
+                .keyboardShortcut("p", modifiers: .command)
+
+                Button("Global Search") {
+                    NotificationCenter.default.post(name: .mdeGlobalSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+
             CommandMenu("View") {
                 Button("Toggle Sidebar") {
                     NotificationCenter.default.post(name: .mdeToggleSidebar, object: nil)
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+
+                Divider()
+
+                Button("Focus Mode") {
+                    NotificationCenter.default.post(name: .mdeToggleFocusMode, object: nil)
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
 
                 Divider()
 
@@ -178,6 +219,8 @@ struct mdeApp: App {
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var keyMonitor: Any?
     var menuObserver: Timer?
+    private var patchCount = 0
+    private var menuPatchStart = Date()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Intercept ⌘W at app level to close tab instead of window
@@ -194,11 +237,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // Periodically patch file menu until it sticks
+        menuPatchStart = Date()
         menuObserver = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
-            guard let self = self else { timer.invalidate(); return }
-            if self.patchFileMenu() {
-                // Keep observing for SwiftUI rebuilds
+            guard let self = self else {
+                timer.invalidate()
+                return
             }
+
+            if self.patchFileMenu() {
+                self.patchCount += 1
+                if self.patchCount >= 10 {
+                    timer.invalidate()
+                    self.menuObserver = nil
+                    return
+                }
+            }
+
+            if Date().timeIntervalSince(self.menuPatchStart) >= 5 {
+                timer.invalidate()
+                self.menuObserver = nil
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        menuObserver?.invalidate()
+        menuObserver = nil
+
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
         }
     }
 
@@ -267,6 +335,9 @@ extension Notification.Name {
     static let mdeNewFile = Notification.Name("mdeNewFile")
     static let mdeOpenFolder = Notification.Name("mdeOpenFolder")
     static let mdeSave = Notification.Name("mdeSave")
+    static let mdeShowFind = Notification.Name("mdeShowFind")
+    static let mdeShowFindReplace = Notification.Name("mdeShowFindReplace")
+    static let mdeExport = Notification.Name("mdeExport")
     static let mdeFormat = Notification.Name("mdeFormat")
     static let mdeShowSettings = Notification.Name("mdeShowSettings")
     static let mdeToggleSidebar = Notification.Name("mdeToggleSidebar")
@@ -274,4 +345,8 @@ extension Notification.Name {
     static let mdeCloseTab = Notification.Name("mdeCloseTab")
     static let mdeSwitchTab = Notification.Name("mdeSwitchTab")
     static let mdeFlushContent = Notification.Name("mdeFlushContent")
+    static let mdeScrollToHeading = Notification.Name("mdeScrollToHeading")
+    static let mdeToggleFocusMode = Notification.Name("mdeToggleFocusMode")
+    static let mdeGlobalSearch = Notification.Name("mdeGlobalSearch")
+    static let mdeQuickOpen = Notification.Name("mdeQuickOpen")
 }

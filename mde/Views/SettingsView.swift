@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @StateObject private var appState = AppState()
+    @ObservedObject private var appState = AppState.shared
     @State private var selectedTab = 0
 
     var body: some View {
@@ -275,6 +275,7 @@ struct ShortcutsSettings: View {
                 Picker("Default editor mode", selection: $appState.defaultEditorMode) {
                     Text("Edit (WYSIWYG)").tag(0)
                     Text("Code").tag(1)
+                    Text("Split").tag(2)
                 }
             }
 

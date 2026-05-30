@@ -10,6 +10,15 @@ struct WYSIWYGEditor: NSViewRepresentable {
     var theme: Theme
     @Binding var formattingAction: MarkdownFormatting?
     var isDark: Bool
+    var focusMode: Bool
+    var zoomLevel: CGFloat
+    var baseURL: URL?
+    var isFindPresented: Bool
+    var findQuery: String
+    var replaceText: String
+    var isFindCaseSensitive: Bool
+    var findActionRequest: FindReplaceActionRequest?
+    var onFindResult: (Int, Int) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -24,6 +33,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.pageZoom = zoomLevel
 
         // Transparent WKWebView — HTML CSS handles all background colors
         webView.setValue(false, forKey: "drawsBackground")
@@ -32,7 +42,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         webView.underPageBackgroundColor = bgColor
 
         let html = generateEditorHTML()
-        webView.loadHTMLString(html, baseURL: nil)
+        webView.loadHTMLString(html, baseURL: baseURL)
 
         context.coordinator.webView = webView
         return webView
@@ -40,6 +50,20 @@ struct WYSIWYGEditor: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coordinator = context.coordinator
+        coordinator.parent = self
+        var shouldRefreshFind = false
+
+        if webView.pageZoom != zoomLevel {
+            webView.pageZoom = zoomLevel
+        }
+
+        if coordinator.lastBaseURL?.path != baseURL?.path {
+            coordinator.lastBaseURL = baseURL
+            coordinator.isReady = false
+            let html = generateEditorHTML()
+            webView.loadHTMLString(html, baseURL: baseURL)
+            return
+        }
 
         // Update content if changed externally
         if coordinator.isReady && markdown != coordinator.lastSentMarkdown {
@@ -47,6 +71,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
             if let jsonData = try? JSONEncoder().encode(markdown),
                let jsonString = String(data: jsonData, encoding: .utf8) {
                 webView.evaluateJavaScript("setMarkdown(\(jsonString))")
+                shouldRefreshFind = true
             }
         }
 
@@ -59,14 +84,27 @@ struct WYSIWYGEditor: NSViewRepresentable {
             webView.underPageBackgroundColor = bgColor
         }
 
+        if coordinator.lastFocusMode != focusMode {
+            coordinator.lastFocusMode = focusMode
+            webView.evaluateJavaScript("setFocusMode(\(focusMode))")
+        }
+
         // Handle formatting action
         if let action = formattingAction {
             let cmd = formattingCommand(for: action)
             webView.evaluateJavaScript(cmd)
+            shouldRefreshFind = true
             DispatchQueue.main.async {
                 self.formattingAction = nil
             }
         }
+
+        coordinator.syncFindState(in: webView, forceRefresh: shouldRefreshFind)
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "contentChanged")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "ready")
     }
 
     private func formattingCommand(for action: MarkdownFormatting) -> String {
@@ -98,12 +136,20 @@ struct WYSIWYGEditor: NSViewRepresentable {
         var isReady = false
         var lastSentMarkdown = ""
         var lastDark = false
+        var lastFocusMode = false
+        var lastBaseURL: URL?
         private var isReceivingUpdate = false
         private var flushObserver: Any?
+        private var lastFindQuery = ""
+        private var lastFindCaseSensitive = false
+        private var lastFindPresented = false
+        private var lastHandledFindActionID: UUID?
 
         init(_ parent: WYSIWYGEditor) {
             self.parent = parent
             self.lastDark = parent.isDark
+            self.lastFocusMode = parent.focusMode
+            self.lastBaseURL = parent.baseURL
             super.init()
             // Listen for flush requests (triggered before save)
             flushObserver = NotificationCenter.default.addObserver(
@@ -127,6 +173,9 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 self.lastSentMarkdown = md
                 DispatchQueue.main.async {
                     self.parent.markdown = md
+                    if self.parent.isFindPresented {
+                        self.syncFindState(in: webView, forceRefresh: true)
+                    }
                 }
             }
         }
@@ -140,6 +189,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     webView?.evaluateJavaScript("setMarkdown(\(jsonString))")
                 }
                 webView?.evaluateJavaScript("setTheme(\(parent.isDark))")
+                webView?.evaluateJavaScript("setFocusMode(\(parent.focusMode))")
+                if let webView, parent.isFindPresented {
+                    syncFindState(in: webView, forceRefresh: true)
+                }
             } else if message.name == "contentChanged" {
                 guard let md = message.body as? String else { return }
                 isReceivingUpdate = true
@@ -147,8 +200,70 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 DispatchQueue.main.async {
                     self.parent.markdown = md
                     self.isReceivingUpdate = false
+                    if let webView = self.webView, self.parent.isFindPresented {
+                        self.syncFindState(in: webView, forceRefresh: true)
+                    }
                 }
             }
+        }
+
+        func syncFindState(in webView: WKWebView, forceRefresh: Bool) {
+            let shouldRefresh = forceRefresh ||
+                lastFindPresented != parent.isFindPresented ||
+                lastFindQuery != parent.findQuery ||
+                lastFindCaseSensitive != parent.isFindCaseSensitive
+
+            if shouldRefresh {
+                webView.evaluateJavaScript(findScript(named: "updateFindHighlights")) { [weak self] result, _ in
+                    self?.handleFindResult(result)
+                }
+                lastFindPresented = parent.isFindPresented
+                lastFindQuery = parent.findQuery
+                lastFindCaseSensitive = parent.isFindCaseSensitive
+            }
+
+            guard let request = parent.findActionRequest,
+                  request.id != lastHandledFindActionID,
+                  parent.isFindPresented else { return }
+
+            let command: String
+            switch request.action {
+            case .findNext:
+                command = "findNextMatch()"
+            case .findPrevious:
+                command = "findPreviousMatch()"
+            case .replaceCurrent:
+                command = "replaceCurrentMatch(\(quoted(parent.replaceText)))"
+            case .replaceAll:
+                command = "replaceAllMatches(\(quoted(parent.replaceText)))"
+            }
+
+            webView.evaluateJavaScript(command) { [weak self] result, _ in
+                self?.handleFindResult(result)
+            }
+            lastHandledFindActionID = request.id
+        }
+
+        private func findScript(named name: String) -> String {
+            "\(name)(\(parent.isFindPresented), \(quoted(parent.findQuery)), \(parent.isFindCaseSensitive))"
+        }
+
+        private func quoted(_ value: String) -> String {
+            if let data = try? JSONEncoder().encode(value),
+               let string = String(data: data, encoding: .utf8) {
+                return string
+            }
+            return "\"\""
+        }
+
+        private func handleFindResult(_ result: Any?) {
+            guard let dict = result as? [String: Any] else {
+                parent.onFindResult(0, 0)
+                return
+            }
+            let count = (dict["count"] as? NSNumber)?.intValue ?? 0
+            let current = (dict["current"] as? NSNumber)?.intValue ?? 0
+            parent.onFindResult(count, current)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {}
@@ -295,6 +410,14 @@ struct WYSIWYGEditor: NSViewRepresentable {
         /* Strikethrough */
         del { opacity: 0.6; }
 
+        .mde-find-match {
+            background: rgba(255, 215, 0, 0.35);
+            border-radius: 3px;
+        }
+        .mde-find-match.current {
+            background: rgba(255, 149, 0, 0.55);
+        }
+
         /* Task list */
         ul.task-list { list-style: none; padding-left: 0.5em; }
         ul.task-list li { display: flex; align-items: baseline; gap: 4px; }
@@ -304,6 +427,14 @@ struct WYSIWYGEditor: NSViewRepresentable {
             content: 'Start writing...';
             color: color-mix(in srgb, var(--fg) 30%, transparent);
             pointer-events: none;
+        }
+
+        .focus-mode .focus-dim {
+            opacity: 0.3;
+            transition: opacity 0.15s ease;
+        }
+        .focus-mode .focus-active {
+            opacity: 1;
         }
         </style>
         </head>
@@ -556,7 +687,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     case 'del': case 's': result += `~~${inner}~~`; break;
                     case 'code': result += '`' + node.textContent + '`'; break;
                     case 'a': result += `[${inner}](${node.getAttribute('href') || ''})`; break;
-                    case 'img': result += `![${node.alt || ''}](${node.src || ''})`; break;
+                    case 'img': result += `![${node.alt || ''}](${node.getAttribute('src') || ''})`; break;
                     case 'br': result += '\\n'; break;
                     case 'input':
                         // Skip checkboxes (handled by parent)
@@ -592,14 +723,48 @@ struct WYSIWYGEditor: NSViewRepresentable {
 
         // ===== Editor Logic =====
         const editor = document.getElementById('editor');
+        const focusSelector = 'p, h1, h2, h3, h4, h5, h6, blockquote, pre, ul, ol, table';
         let debounceTimer = null;
         let isSettingContent = false;
+        let focusModeEnabled = false;
+        const findState = { query: '', caseSensitive: false };
+
+        function clearFocusClasses() {
+            editor.querySelectorAll('.focus-dim, .focus-active').forEach(node => {
+                node.classList.remove('focus-dim', 'focus-active');
+            });
+        }
+
+        function closestFocusBlock(node) {
+            while (node && node !== editor) {
+                if (node.nodeType === 1 && node.matches(focusSelector)) return node;
+                node = node.parentNode;
+            }
+            return null;
+        }
+
+        function updateFocusMode() {
+            clearFocusClasses();
+            if (!focusModeEnabled) return;
+
+            const blocks = Array.from(editor.querySelectorAll(focusSelector));
+            if (!blocks.length) return;
+
+            const sel = window.getSelection();
+            let activeBlock = sel && sel.rangeCount ? closestFocusBlock(sel.anchorNode) : null;
+            if (!activeBlock) activeBlock = blocks[0];
+
+            blocks.forEach(block => {
+                block.classList.add(block === activeBlock ? 'focus-active' : 'focus-dim');
+            });
+        }
 
         function setMarkdown(md) {
             isSettingContent = true;
             const sel = saveSelection();
             editor.innerHTML = parseMarkdown(md);
             restoreSelection(sel);
+            updateFocusMode();
             setTimeout(() => { isSettingContent = false; }, 50);
         }
 
@@ -607,6 +772,13 @@ struct WYSIWYGEditor: NSViewRepresentable {
             const cls = isDark ? 'dark' : '';
             document.documentElement.className = cls;
             document.body.className = cls;
+            document.body.classList.toggle('focus-mode', focusModeEnabled);
+        }
+
+        function setFocusMode(enabled) {
+            focusModeEnabled = enabled;
+            document.body.classList.toggle('focus-mode', enabled);
+            updateFocusMode();
         }
 
         function getMarkdown() {
@@ -752,17 +924,146 @@ struct WYSIWYGEditor: NSViewRepresentable {
             return null;
         }
 
+        function clearFindHighlights() {
+            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
+            for (const match of matches) {
+                match.replaceWith(document.createTextNode(match.textContent || ''));
+            }
+            editor.normalize();
+        }
+
+        function updateFindHighlights(isPresented, query, caseSensitive) {
+            findState.query = query || '';
+            findState.caseSensitive = !!caseSensitive;
+            clearFindHighlights();
+
+            if (!isPresented || !query) {
+                return { count: 0, current: 0 };
+            }
+
+            const specialCharacters = new Set(['.', '*', '+', '?', '^', '$', '{', '}', '(', ')', '|', '[', ']', '\\']);
+            const pattern = Array.from(query).map(character => specialCharacters.has(character) ? '\\\\' + character : character).join('');
+            const flags = caseSensitive ? 'g' : 'gi';
+            const regex = new RegExp(pattern, flags);
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
+                acceptNode(node) {
+                    if (!node.textContent || !node.textContent.trim()) return NodeFilter.FILTER_REJECT;
+                    if (node.parentElement && node.parentElement.closest('mark.mde-find-match')) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            });
+
+            const nodes = [];
+            let current;
+            while (current = walker.nextNode()) {
+                nodes.push(current);
+            }
+
+            for (const node of nodes) {
+                const nodeText = node.textContent;
+                regex.lastIndex = 0;
+                let match;
+                let lastIndex = 0;
+                let didMatch = false;
+                const fragment = document.createDocumentFragment();
+
+                while ((match = regex.exec(nodeText)) !== null) {
+                    didMatch = true;
+                    const before = nodeText.slice(lastIndex, match.index);
+                    if (before) fragment.appendChild(document.createTextNode(before));
+
+                    const marker = document.createElement('mark');
+                    marker.className = 'mde-find-match';
+                    marker.textContent = match[0];
+                    fragment.appendChild(marker);
+
+                    lastIndex = match.index + match[0].length;
+                    if (match[0].length === 0) break;
+                }
+
+                if (!didMatch) continue;
+
+                const after = nodeText.slice(lastIndex);
+                if (after) fragment.appendChild(document.createTextNode(after));
+                node.parentNode.replaceChild(fragment, node);
+            }
+
+            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
+            if (!matches.length) {
+                return { count: 0, current: 0 };
+            }
+
+            matches[0].classList.add('current');
+            matches[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+            return { count: matches.length, current: 1 };
+        }
+
+        function moveFindMatch(step) {
+            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
+            if (!matches.length) {
+                return { count: 0, current: 0 };
+            }
+
+            let index = matches.findIndex(match => match.classList.contains('current'));
+            if (index < 0) index = 0;
+            matches[index].classList.remove('current');
+            index = (index + step + matches.length) % matches.length;
+            matches[index].classList.add('current');
+            matches[index].scrollIntoView({ block: 'center', behavior: 'smooth' });
+            return { count: matches.length, current: index + 1 };
+        }
+
+        function findNextMatch() {
+            return moveFindMatch(1);
+        }
+
+        function findPreviousMatch() {
+            return moveFindMatch(-1);
+        }
+
+        function replaceCurrentMatch(replacement) {
+            const current = editor.querySelector('mark.mde-find-match.current');
+            if (!current) {
+                return { count: 0, current: 0 };
+            }
+
+            current.replaceWith(document.createTextNode(replacement));
+            editor.normalize();
+            notifyChange();
+            return updateFindHighlights(true, findState.query, findState.caseSensitive);
+        }
+
+        function replaceAllMatches(replacement) {
+            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
+            for (const match of matches) {
+                match.replaceWith(document.createTextNode(replacement));
+            }
+            editor.normalize();
+            notifyChange();
+            return updateFindHighlights(true, findState.query, findState.caseSensitive);
+        }
+
         // Change notification
         function notifyChange() {
             if (isSettingContent) return;
             clearTimeout(debounceTimer);
             debounceTimer = setTimeout(() => {
+                updateFocusMode();
                 const md = getMarkdown();
                 window.webkit.messageHandlers.contentChanged.postMessage(md);
             }, 300);
         }
 
         editor.addEventListener('input', notifyChange);
+        editor.addEventListener('keyup', updateFocusMode);
+        editor.addEventListener('mouseup', updateFocusMode);
+        editor.addEventListener('focus', updateFocusMode);
+        document.addEventListener('selectionchange', () => {
+            const sel = window.getSelection();
+            if (sel && editor.contains(sel.anchorNode)) {
+                updateFocusMode();
+            }
+        });
         editor.addEventListener('paste', function(e) {
             e.preventDefault();
             const text = e.clipboardData.getData('text/plain');

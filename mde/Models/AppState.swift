@@ -55,7 +55,40 @@ struct WorkspaceFolder: Identifiable, Equatable, Codable {
     }
 }
 
+struct EditorFocusRequest: Equatable {
+    let id: UUID
+    let fileURL: URL
+    let selectedRange: NSRange
+    let lineNumber: Int
+
+    init(fileURL: URL, selectedRange: NSRange, lineNumber: Int) {
+        self.id = UUID()
+        self.fileURL = fileURL
+        self.selectedRange = selectedRange
+        self.lineNumber = lineNumber
+    }
+}
+
+enum FindReplaceAction {
+    case findNext
+    case findPrevious
+    case replaceCurrent
+    case replaceAll
+}
+
+struct FindReplaceActionRequest: Equatable {
+    let id: UUID
+    let action: FindReplaceAction
+
+    init(action: FindReplaceAction) {
+        self.id = UUID()
+        self.action = action
+    }
+}
+
 class AppState: ObservableObject {
+    static let shared = AppState()
+
     // MARK: - UI State
     @Published var showSettings = false
     @Published var sidebarVisibility: NavigationSplitViewVisibility = .automatic
@@ -63,7 +96,10 @@ class AppState: ObservableObject {
 
     // MARK: - Theme
     @Published var theme: Theme {
-        didSet { theme.save() }
+        didSet {
+            theme.save()
+            updateEffectiveEditorFontSize()
+        }
     }
 
     // MARK: - Workspace Folders (multi-directory accordion)
@@ -86,7 +122,21 @@ class AppState: ObservableObject {
 
     // MARK: - Editor State
     @Published var formattingAction: MarkdownFormatting?
-    @Published var zoomLevel: CGFloat = 1.0
+    @Published var zoomLevel: CGFloat = 1.0 {
+        didSet { updateEffectiveEditorFontSize() }
+    }
+    @Published var effectiveEditorFontSize: CGFloat = 14
+    @Published var focusMode: Bool = false
+    @Published var recentFiles: [URL] = []
+    @Published var pendingEditorFocus: EditorFocusRequest?
+    @Published var isFindBarVisible: Bool = false
+    @Published var isReplaceBarVisible: Bool = false
+    @Published var findQuery: String = ""
+    @Published var replaceQuery: String = ""
+    @Published var isFindCaseSensitive: Bool = false
+    @Published var findMatchCount: Int = 0
+    @Published var currentFindMatchIndex: Int = 0
+    @Published var findActionRequest: FindReplaceActionRequest?
 
     // MARK: - General Settings
     @Published var autoSaveOnSwitch: Bool = true
@@ -109,9 +159,38 @@ class AppState: ObservableObject {
         zoomLevel = 1.0
     }
 
+    func presentFindReplace(showReplace: Bool) {
+        guard let selectedFile, !selectedFile.isDirectory else { return }
+        isFindBarVisible = true
+        isReplaceBarVisible = showReplace
+        if findQuery.isEmpty {
+            updateFindResults(totalMatches: 0, currentMatch: 0)
+        }
+    }
+
+    func dismissFindReplace() {
+        isFindBarVisible = false
+        isReplaceBarVisible = false
+        findActionRequest = nil
+        updateFindResults(totalMatches: 0, currentMatch: 0)
+    }
+
+    func requestFindAction(_ action: FindReplaceAction) {
+        findActionRequest = FindReplaceActionRequest(action: action)
+    }
+
+    func updateFindResults(totalMatches: Int, currentMatch: Int) {
+        DispatchQueue.main.async {
+            self.findMatchCount = totalMatches
+            self.currentFindMatchIndex = currentMatch
+        }
+    }
+
     private var cancellables = Set<AnyCancellable>()
     private let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Documents/mde-notes")
+
+    private static let recentFilesKey = "recentFiles"
 
     private static var workspacesURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -122,7 +201,9 @@ class AppState: ObservableObject {
 
     init() {
         self.theme = Theme.load()
+        self.effectiveEditorFontSize = self.theme.editorFontSize * self.zoomLevel
         loadWorkspaceFolders()
+        loadRecentFiles()
 
         $currentContent
             .dropFirst()
@@ -138,6 +219,41 @@ class AppState: ObservableObject {
             .store(in: &cancellables)
     }
 
+    private func updateEffectiveEditorFontSize() {
+        effectiveEditorFontSize = theme.editorFontSize * zoomLevel
+    }
+
+    private func showErrorAlert(title: String, error: Error) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+
+    private func backupURL(for fileURL: URL) -> URL {
+        fileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(fileURL.lastPathComponent).mde-backup")
+    }
+
+    private func writeContentWithBackup(_ content: String, to fileURL: URL) throws {
+        let fm = FileManager.default
+        let backupFileURL = backupURL(for: fileURL)
+
+        if fm.fileExists(atPath: backupFileURL.path) {
+            try fm.removeItem(at: backupFileURL)
+        }
+
+        try content.write(to: backupFileURL, atomically: true, encoding: .utf8)
+
+        if fm.fileExists(atPath: fileURL.path) {
+            _ = try fm.replaceItemAt(fileURL, withItemAt: backupFileURL)
+        } else {
+            try fm.moveItem(at: backupFileURL, to: fileURL)
+        }
+    }
+
     // MARK: - Workspace Folder Management
 
     func loadWorkspaceFolders() {
@@ -150,6 +266,49 @@ class AppState: ObservableObject {
     func saveWorkspaceFolders() {
         if let data = try? JSONEncoder().encode(workspaceFolders) {
             try? data.write(to: Self.workspacesURL, options: .atomic)
+        }
+    }
+
+    private func loadRecentFiles() {
+        let paths = UserDefaults.standard.stringArray(forKey: Self.recentFilesKey) ?? []
+        recentFiles = paths
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    private func saveRecentFiles() {
+        let paths = Array(recentFiles.prefix(10)).map(\.path)
+        UserDefaults.standard.set(paths, forKey: Self.recentFilesKey)
+    }
+
+    func recordRecentFile(_ url: URL) {
+        recentFiles.removeAll { $0.path == url.path }
+        recentFiles.insert(url, at: 0)
+        recentFiles = Array(recentFiles.prefix(10))
+        saveRecentFiles()
+    }
+
+    func removeRecentFile(_ url: URL) {
+        recentFiles.removeAll { $0.path == url.path }
+        saveRecentFiles()
+    }
+
+    func openRecentFile(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            removeRecentFile(url)
+            return
+        }
+
+        let directory = url.deletingLastPathComponent()
+        rootDirectory = directory
+        addWorkspaceFolder(directory)
+        refreshAllFolderTrees()
+        refreshFileTree()
+
+        if let file = findFileInFolderTrees(url: url) ?? findFileItem(url: url, in: fileTree) {
+            selectFile(file)
+        } else {
+            openInTab(FileItem(url: url, isDirectory: false, children: nil))
         }
     }
 
@@ -280,9 +439,36 @@ class AppState: ObservableObject {
         }
     }
 
+    func openFile(at url: URL) {
+        if let file = fileItem(for: url) {
+            selectFile(file)
+            return
+        }
+
+        refreshFileTree()
+        refreshAllFolderTrees()
+
+        if let file = fileItem(for: url) {
+            selectFile(file)
+        }
+    }
+
+    func revealSearchResult(fileURL: URL, selectedRange: NSRange, lineNumber: Int) {
+        openFile(at: fileURL)
+        let request = EditorFocusRequest(
+            fileURL: fileURL,
+            selectedRange: selectedRange,
+            lineNumber: lineNumber
+        )
+        DispatchQueue.main.async { [weak self] in
+            self?.pendingEditorFocus = request
+        }
+    }
+
     // MARK: - Tab Management
 
     func openInTab(_ file: FileItem) {
+        recordRecentFile(file.url)
         if let existingTab = openTabs.first(where: { $0.file.url == file.url }) {
             activeTabId = existingTab.id
             currentContent = existingTab.content
@@ -296,11 +482,13 @@ class AppState: ObservableObject {
             isEdited = false
         }
         selectedFile = file
+        recordRecentFile(file.url)
     }
 
     func closeTab(_ tab: OpenTab) {
         if tab.isEdited {
-            try? tab.content.write(to: tab.file.url, atomically: true, encoding: .utf8)
+            let contentToSave = (tab.id == activeTabId) ? currentContent : tab.content
+            try? contentToSave.write(to: tab.file.url, atomically: true, encoding: .utf8)
         }
         openTabs.removeAll { $0.id == tab.id }
         if activeTabId == tab.id {
@@ -329,16 +517,31 @@ class AppState: ObservableObject {
         isEdited = tab.isEdited
     }
 
+    func syncEditorContent(completion: @escaping () -> Void) {
+        NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            completion()
+        }
+    }
+
     func saveCurrentFile() {
         guard let file = selectedFile, !file.isDirectory else { return }
-        // Request latest content from editor (flushes pending JS debounce)
-        NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
-        // Save after brief delay to allow JS→Swift content flush
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
-            try? self.currentContent.write(to: file.url, atomically: true, encoding: .utf8)
-            self.isEdited = false
-            if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
-                self.openTabs[idx].isEdited = false
+        let fileToSave = file
+        let contentToSave = currentContent
+        let activeTabIdAtSave = activeTabId
+        syncEditorContent { [weak self, fileToSave, contentToSave, activeTabIdAtSave] in
+            guard let self = self else { return }
+            do {
+                try self.writeContentWithBackup(contentToSave, to: fileToSave.url)
+                if self.selectedFile?.url == fileToSave.url {
+                    self.isEdited = false
+                }
+                if let idx = self.openTabs.firstIndex(where: { $0.id == activeTabIdAtSave }) {
+                    self.openTabs[idx].content = contentToSave
+                    self.openTabs[idx].isEdited = false
+                }
+            } catch {
+                self.showErrorAlert(title: "Save Failed", error: error)
             }
         }
     }
@@ -353,12 +556,24 @@ class AppState: ObservableObject {
             .replacingOccurrences(of: " ", with: "-")
             .replacingOccurrences(of: ",", with: "")
         let url = directory.appendingPathComponent(name)
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        refreshFileTree()
-        refreshFolderTree(for: directory)
-        if let newFile = findFileItem(url: url, in: fileTree) ?? findFileInFolderTrees(url: url) {
-            selectFile(newFile)
+
+        do {
+            try "".write(to: url, atomically: true, encoding: .utf8)
+            refreshFileTree()
+            refreshFolderTree(for: directory)
+            if let newFile = findFileItem(url: url, in: fileTree) ?? findFileInFolderTrees(url: url) {
+                selectFile(newFile)
+            }
+        } catch {
+            showErrorAlert(title: "Create Failed", error: error)
         }
+    }
+
+    func fileItem(for url: URL) -> FileItem? {
+        if let found = findFileItem(url: url, in: fileTree) {
+            return found
+        }
+        return findFileInFolderTrees(url: url)
     }
 
     private func findFileInFolderTrees(url: URL) -> FileItem? {
@@ -391,6 +606,7 @@ class AppState: ObservableObject {
     }
 
     func deleteFile(_ file: FileItem) {
+        removeRecentFile(file.url)
         try? FileManager.default.trashItem(at: file.url, resultingItemURL: nil)
         if let tab = openTabs.first(where: { $0.file.url == file.url }) {
             closeTab(tab)
@@ -439,9 +655,14 @@ class AppState: ObservableObject {
     func moveFile(_ file: FileItem, to destinationDirectory: URL) {
         let destination = destinationDirectory.appendingPathComponent(file.url.lastPathComponent)
         guard file.url != destination else { return }
-        try? FileManager.default.moveItem(at: file.url, to: destination)
-        refreshFileTree()
-        refreshAllFolderTrees()
+
+        do {
+            try FileManager.default.moveItem(at: file.url, to: destination)
+            refreshFileTree()
+            refreshAllFolderTrees()
+        } catch {
+            showErrorAlert(title: "Move Failed", error: error)
+        }
     }
 
     func setSortOrder(_ order: FileSortOrder) {

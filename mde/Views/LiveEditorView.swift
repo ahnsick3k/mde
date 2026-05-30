@@ -6,11 +6,13 @@ import UniformTypeIdentifiers
 enum EditorMode: Int, CaseIterable {
     case edit = 0
     case code = 1
+    case split = 2
 
     var icon: String {
         switch self {
         case .edit: return "pencil"
         case .code: return "chevron.left.forwardslash.chevron.right"
+        case .split: return "rectangle.split.2x1"
         }
     }
 
@@ -18,6 +20,7 @@ enum EditorMode: Int, CaseIterable {
         switch self {
         case .edit: return "Edit"
         case .code: return "Code"
+        case .split: return "Split"
         }
     }
 }
@@ -29,9 +32,16 @@ struct LiveEditorView: View {
     @State private var isFloatingMenuExpanded = false
     @State private var cursorLineRect: CGRect = .zero
 
+    private var currentFileDirectoryURL: URL? {
+        appState.selectedFile?.url.deletingLastPathComponent()
+    }
+
+    private var isDarkMode: Bool {
+        appState.preferredColorScheme == .dark
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Tab bar (matches sidebar "Documents" header height)
             if !appState.openTabs.isEmpty {
                 TabBarView()
                     .frame(height: 38)
@@ -49,63 +59,15 @@ struct LiveEditorView: View {
 
             Divider()
 
-            // Editor content
             if let file = appState.selectedFile, !file.isDirectory {
-                ZStack(alignment: .topLeading) {
-                    // Background matching dark/light mode
-                    Color(nsColor: .textBackgroundColor)
-                        .ignoresSafeArea()
-
-                    switch editorMode {
-                    case .edit:
-                        WYSIWYGEditor(
-                            markdown: $appState.currentContent,
-                            theme: appState.theme,
-                            formattingAction: $appState.formattingAction,
-                            isDark: appState.preferredColorScheme == .dark
-                        )
-                    case .code:
-                        RawCodeEditor(
-                            text: $appState.currentContent,
-                            theme: appState.theme,
-                            formattingAction: $appState.formattingAction,
-                            isDark: appState.preferredColorScheme == .dark
-                        )
-                    }
-
-                    // Floating insertion menu (code mode only)
-                    if editorMode == .code, let yPos = floatingMenuPosition {
-                        FloatingInsertMenu(
-                            isExpanded: $isFloatingMenuExpanded,
-                            yPosition: yPos,
-                            onInsert: { insertType in
-                                handleInsert(insertType)
-                                isFloatingMenuExpanded = false
-                            }
-                        )
-                    }
-                }
-                .scaleEffect(appState.zoomLevel, anchor: .topLeading)
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: .infinity,
-                    alignment: .topLeading
-                )
+                editorContent(for: file)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "pencil.and.outline")
-                        .font(.system(size: 48))
-                        .foregroundColor(.secondary.opacity(0.5))
-                    Text("Select a file to start editing")
-                        .font(.title3)
-                        .foregroundColor(.secondary)
-                    Text("⌘N to create a new file")
-                        .font(.caption)
-                        .foregroundColor(.secondary.opacity(0.7))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
+                EmptyEditorStateView()
+                    .environmentObject(appState)
             }
+
+            StatusBarView()
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
@@ -129,11 +91,108 @@ struct LiveEditorView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 120)
+                .frame(width: 180)
+
+                Button {
+                    appState.focusMode.toggle()
+                } label: {
+                    Label("Focus", systemImage: appState.focusMode ? "eye.circle.fill" : "eye.circle")
+                }
+                .help("Toggle Focus Mode")
             }
+        }
+        .onAppear {
+            editorMode = EditorMode(rawValue: appState.defaultEditorMode) ?? .edit
         }
         .onChange(of: floatingMenuPosition) { _ in
             isFloatingMenuExpanded = false
+        }
+        .onChange(of: appState.pendingEditorFocus) { request in
+            if request != nil {
+                editorMode = .code
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func editorContent(for file: FileItem) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color(nsColor: .textBackgroundColor)
+                .ignoresSafeArea()
+
+            switch editorMode {
+            case .edit:
+                WYSIWYGEditor(
+                    markdown: $appState.currentContent,
+                    theme: appState.theme,
+                    formattingAction: $appState.formattingAction,
+                    isDark: isDarkMode,
+                    focusMode: appState.focusMode,
+                    zoomLevel: appState.zoomLevel,
+                    baseURL: currentFileDirectoryURL,
+                    isFindPresented: appState.isFindBarVisible,
+                    findQuery: appState.findQuery,
+                    replaceText: appState.replaceQuery,
+                    isFindCaseSensitive: appState.isFindCaseSensitive,
+                    findActionRequest: appState.findActionRequest,
+                    onFindResult: appState.updateFindResults
+                )
+            case .code:
+                RawCodeEditor(
+                    text: $appState.currentContent,
+                    theme: appState.theme,
+                    formattingAction: $appState.formattingAction,
+                    focusRequest: $appState.pendingEditorFocus,
+                    zoomLevel: appState.zoomLevel,
+                    isDark: isDarkMode,
+                    focusMode: appState.focusMode,
+                    isFindPresented: appState.isFindBarVisible,
+                    findQuery: appState.findQuery,
+                    replaceText: appState.replaceQuery,
+                    isFindCaseSensitive: appState.isFindCaseSensitive,
+                    findActionRequest: appState.findActionRequest,
+                    onFindResult: appState.updateFindResults
+                )
+            case .split:
+                HSplitView {
+                    RawCodeEditor(
+                        text: $appState.currentContent,
+                        theme: appState.theme,
+                        formattingAction: $appState.formattingAction,
+                        focusRequest: $appState.pendingEditorFocus,
+                        zoomLevel: appState.zoomLevel,
+                        isDark: isDarkMode,
+                        focusMode: appState.focusMode,
+                        isFindPresented: appState.isFindBarVisible,
+                        findQuery: appState.findQuery,
+                        replaceText: appState.replaceQuery,
+                        isFindCaseSensitive: appState.isFindCaseSensitive,
+                        findActionRequest: appState.findActionRequest,
+                        onFindResult: appState.updateFindResults
+                    )
+                    .frame(minWidth: 320)
+
+                    MarkdownRenderedPreview(
+                        text: appState.currentContent,
+                        theme: appState.theme,
+                        zoomLevel: appState.zoomLevel,
+                        baseURL: currentFileDirectoryURL
+                    )
+                    .frame(minWidth: 320)
+                }
+            }
+
+            if editorMode != .edit, let yPos = floatingMenuPosition {
+                FloatingInsertMenu(
+                    isExpanded: $isFloatingMenuExpanded,
+                    yPosition: yPos,
+                    onInsert: { insertType in
+                        handleInsert(insertType)
+                        isFloatingMenuExpanded = false
+                    }
+                )
+            }
+
         }
     }
 
@@ -154,9 +213,172 @@ struct LiveEditorView: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            let markdown = "\n![image](\(url.path))\n"
-            appState.currentContent.append(markdown)
+
+        guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
+        appState.currentContent.append(markdownForInsertedImage(at: sourceURL))
+    }
+
+    private func markdownForInsertedImage(at sourceURL: URL) -> String {
+        guard let fileURL = appState.selectedFile?.url, !fileURL.hasDirectoryPath else {
+            showImageWarning("No file is open, so the image link uses an absolute path.")
+            return "\n![image](\(sourceURL.path))\n"
+        }
+
+        do {
+            let relativePath = try copyImageIntoAssets(sourceURL: sourceURL, nextTo: fileURL)
+            return "\n![image](\(relativePath))\n"
+        } catch {
+            showImageWarning("Couldn't copy the image into an assets folder. Using an absolute path instead.")
+            return "\n![image](\(sourceURL.path))\n"
+        }
+    }
+
+    private func copyImageIntoAssets(sourceURL: URL, nextTo fileURL: URL) throws -> String {
+        let fileManager = FileManager.default
+        let assetsURL = fileURL.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
+        try fileManager.createDirectory(at: assetsURL, withIntermediateDirectories: true)
+
+        if sourceURL.deletingLastPathComponent().standardizedFileURL == assetsURL.standardizedFileURL {
+            return "assets/\(sourceURL.lastPathComponent)"
+        }
+
+        let destinationURL = uniqueAssetURL(for: sourceURL.lastPathComponent, in: assetsURL)
+        try fileManager.copyItem(at: sourceURL, to: destinationURL)
+        return "assets/\(destinationURL.lastPathComponent)"
+    }
+
+    private func uniqueAssetURL(for fileName: String, in assetsURL: URL) -> URL {
+        let fileManager = FileManager.default
+        let ext = (fileName as NSString).pathExtension
+        let baseName = (fileName as NSString).deletingPathExtension
+        var candidateURL = assetsURL.appendingPathComponent(fileName)
+        var suffix = 1
+
+        while fileManager.fileExists(atPath: candidateURL.path) {
+            let nextName = ext.isEmpty ? "\(baseName)-\(suffix)" : "\(baseName)-\(suffix).\(ext)"
+            candidateURL = assetsURL.appendingPathComponent(nextName)
+            suffix += 1
+        }
+
+        return candidateURL
+    }
+
+    private func showImageWarning(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Image Inserted With Absolute Path"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+}
+
+struct EmptyEditorStateView: View {
+    @EnvironmentObject var appState: AppState
+
+    var body: some View {
+        VStack(spacing: 24) {
+            VStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 88, height: 88)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+
+                VStack(spacing: 6) {
+                    Text("mde")
+                        .font(.system(size: 28, weight: .semibold))
+                    Text("Create a note, open a folder, or jump back into a recent file.")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    appState.createNewFile()
+                } label: {
+                    EmptyStateActionLabel(title: "Create New File", shortcut: "⌘⇧N", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    appState.openFolder()
+                } label: {
+                    EmptyStateActionLabel(title: "Open Folder", shortcut: "⌘⇧O", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recent Files")
+                    .font(.headline)
+
+                if appState.recentFiles.isEmpty {
+                    Text("Your last opened markdown files will appear here.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(Array(appState.recentFiles.prefix(5)), id: \.path) { url in
+                            Button {
+                                appState.openRecentFile(url)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "doc.text")
+                                        .foregroundColor(.accentColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(url.lastPathComponent)
+                                            .foregroundColor(.primary)
+                                        Text(url.deletingLastPathComponent().path)
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(Color(nsColor: .controlBackgroundColor))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+
+            VStack(spacing: 6) {
+                Text("Keyboard Shortcuts")
+                    .font(.subheadline.weight(.medium))
+                Text("⌘⇧N New File   •   ⌘⇧O Open Folder   •   ⌘S Save")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+}
+
+private struct EmptyStateActionLabel: View {
+    let title: String
+    let shortcut: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(shortcut)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 }
@@ -1081,17 +1303,37 @@ class LiveMarkdownNSTextView: NSTextView {
 struct MarkdownRenderedPreview: NSViewRepresentable {
     var text: String
     var theme: Theme
+    var zoomLevel: CGFloat
+    var baseURL: URL?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
+        webView.pageZoom = zoomLevel
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        if webView.pageZoom != zoomLevel {
+            webView.pageZoom = zoomLevel
+        }
+
         let html = generateHTML(from: text)
-        webView.loadHTMLString(html, baseURL: nil)
+        let basePath = baseURL?.path
+        guard html != context.coordinator.lastHTML || basePath != context.coordinator.lastBasePath else { return }
+        context.coordinator.lastHTML = html
+        context.coordinator.lastBasePath = basePath
+        webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
+    class Coordinator {
+        var lastHTML = ""
+        var lastBasePath: String?
     }
 
     private func generateHTML(from markdown: String) -> String {
@@ -1413,7 +1655,16 @@ struct RawCodeEditor: NSViewRepresentable {
     @Binding var text: String
     var theme: Theme
     @Binding var formattingAction: MarkdownFormatting?
+    @Binding var focusRequest: EditorFocusRequest?
+    var zoomLevel: CGFloat
     var isDark: Bool
+    var focusMode: Bool
+    var isFindPresented: Bool
+    var findQuery: String
+    var replaceText: String
+    var isFindCaseSensitive: Bool
+    var findActionRequest: FindReplaceActionRequest?
+    var onFindResult: (Int, Int) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1426,8 +1677,7 @@ struct RawCodeEditor: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.allowsUndo = true
-        textView.font = NSFont(name: theme.editorFontName, size: theme.editorFontSize)
-            ?? NSFont.monospacedSystemFont(ofSize: theme.editorFontSize, weight: .regular)
+        textView.font = editorFont()
         textView.textColor = NSColor.textColor
         textView.backgroundColor = NSColor.textBackgroundColor
         textView.isEditable = true
@@ -1440,10 +1690,7 @@ struct RawCodeEditor: NSViewRepresentable {
         textView.insertionPointColor = NSColor.controlAccentColor
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
-
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = theme.editorLineSpacing
-        textView.defaultParagraphStyle = paragraphStyle
+        textView.defaultParagraphStyle = paragraphStyle()
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -1451,18 +1698,18 @@ struct RawCodeEditor: NSViewRepresentable {
         scrollView.backgroundColor = NSColor.textBackgroundColor
 
         context.coordinator.textView = textView
+        context.coordinator.applyTextStyling(to: textView)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        context.coordinator.parent = self
 
-        // Sync appearance for dark mode
         let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         if scrollView.appearance?.name != targetAppearance?.name {
             scrollView.appearance = targetAppearance
             textView.appearance = targetAppearance
-            // Force dynamic colors to re-resolve
             textView.backgroundColor = NSColor.textBackgroundColor
             scrollView.backgroundColor = NSColor.textBackgroundColor
             textView.textColor = NSColor.textColor
@@ -1474,15 +1721,51 @@ struct RawCodeEditor: NSViewRepresentable {
             textView.selectedRanges = ranges
         }
 
+        let font = editorFont()
+        if textView.font?.fontName != font.fontName || textView.font?.pointSize != font.pointSize {
+            textView.font = font
+        }
+
+        context.coordinator.applyTextStyling(to: textView)
+
         if let action = formattingAction {
             context.coordinator.applyFormatting(action, to: textView)
             DispatchQueue.main.async { self.formattingAction = nil }
         }
+
+        if let request = focusRequest,
+           request.fileURL == AppState.shared.selectedFile?.url {
+            context.coordinator.focus(on: request, in: textView)
+            DispatchQueue.main.async {
+                self.focusRequest = nil
+            }
+        }
+
+        context.coordinator.syncFindState(in: textView)
+    }
+
+    private func editorFont() -> NSFont {
+        let fontSize = theme.editorFontSize * zoomLevel
+        return NSFont(name: theme.editorFontName, size: fontSize)
+        ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+    }
+
+    private func paragraphStyle() -> NSMutableParagraphStyle {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = theme.editorLineSpacing
+        return paragraphStyle
     }
 
     class Coordinator: NSObject, NSTextViewDelegate {
         var parent: RawCodeEditor
         weak var textView: NSTextView?
+        private var matchRanges: [NSRange] = []
+        private var currentMatchIndex = -1
+        private var lastFindQuery = ""
+        private var lastFindCaseSensitive = false
+        private var lastFindPresented = false
+        private var lastSearchedText = ""
+        private var lastHandledFindActionID: UUID?
 
         init(_ parent: RawCodeEditor) {
             self.parent = parent
@@ -1491,6 +1774,203 @@ struct RawCodeEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             parent.text = tv.string
+            applyTextStyling(to: tv)
+            syncFindState(in: tv, forceRefresh: true)
+        }
+
+        func focus(on request: EditorFocusRequest, in textView: NSTextView) {
+            let maxLength = (textView.string as NSString).length
+            guard maxLength > 0 else { return }
+
+            let safeLocation = min(request.selectedRange.location, maxLength - 1)
+            let safeLength = min(request.selectedRange.length, maxLength - safeLocation)
+            let safeRange = NSRange(location: safeLocation, length: safeLength)
+
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(safeRange)
+            textView.scrollRangeToVisible(safeRange)
+            applyTextStyling(to: textView)
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            applyTextStyling(to: tv)
+        }
+
+        func syncFindState(in textView: NSTextView, forceRefresh: Bool = false) {
+            let textChanged = lastSearchedText != textView.string
+            let shouldRefresh = forceRefresh ||
+                textChanged ||
+                lastFindPresented != parent.isFindPresented ||
+                lastFindQuery != parent.findQuery ||
+                lastFindCaseSensitive != parent.isFindCaseSensitive
+
+            if shouldRefresh {
+                refreshMatches(in: textView)
+                lastFindPresented = parent.isFindPresented
+                lastFindQuery = parent.findQuery
+                lastFindCaseSensitive = parent.isFindCaseSensitive
+                lastSearchedText = textView.string
+            }
+
+            guard let request = parent.findActionRequest,
+                  request.id != lastHandledFindActionID,
+                  parent.isFindPresented else { return }
+
+            switch request.action {
+            case .findNext:
+                moveToMatch(step: 1, in: textView)
+            case .findPrevious:
+                moveToMatch(step: -1, in: textView)
+            case .replaceCurrent:
+                replaceCurrentMatch(in: textView)
+            case .replaceAll:
+                replaceAllMatches(in: textView)
+            }
+
+            lastHandledFindActionID = request.id
+            lastSearchedText = textView.string
+        }
+
+        private func refreshMatches(in textView: NSTextView) {
+            guard parent.isFindPresented, !parent.findQuery.isEmpty else {
+                matchRanges = []
+                currentMatchIndex = -1
+                parent.onFindResult(0, 0)
+                return
+            }
+
+            matchRanges = findMatches(in: textView.string, query: parent.findQuery, caseSensitive: parent.isFindCaseSensitive)
+            currentMatchIndex = matchRanges.isEmpty ? -1 : 0
+            applyTextStyling(to: textView)
+            if currentMatchIndex >= 0 {
+                revealCurrentMatch(in: textView, focusEditor: false)
+            } else {
+                parent.onFindResult(0, 0)
+            }
+        }
+
+        private func findMatches(in text: String, query: String, caseSensitive: Bool) -> [NSRange] {
+            guard !query.isEmpty else { return [] }
+
+            let nsText = text as NSString
+            let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+            var ranges: [NSRange] = []
+            var searchRange = NSRange(location: 0, length: nsText.length)
+
+            while searchRange.location < nsText.length {
+                let foundRange = nsText.range(of: query, options: options, range: searchRange)
+                if foundRange.location == NSNotFound {
+                    break
+                }
+                ranges.append(foundRange)
+                let nextLocation = foundRange.location + max(foundRange.length, 1)
+                if nextLocation >= nsText.length {
+                    break
+                }
+                searchRange = NSRange(location: nextLocation, length: nsText.length - nextLocation)
+            }
+
+            return ranges
+        }
+
+        private func moveToMatch(step: Int, in textView: NSTextView) {
+            guard !matchRanges.isEmpty else {
+                parent.onFindResult(0, 0)
+                return
+            }
+
+            currentMatchIndex = (currentMatchIndex + step + matchRanges.count) % matchRanges.count
+            applyTextStyling(to: textView)
+            revealCurrentMatch(in: textView, focusEditor: true)
+        }
+
+        private func revealCurrentMatch(in textView: NSTextView, focusEditor: Bool) {
+            guard currentMatchIndex >= 0, currentMatchIndex < matchRanges.count else { return }
+            let range = matchRanges[currentMatchIndex]
+            if focusEditor {
+                textView.window?.makeFirstResponder(textView)
+                textView.setSelectedRange(range)
+                textView.showFindIndicator(for: range)
+            }
+            textView.scrollRangeToVisible(range)
+            parent.onFindResult(matchRanges.count, currentMatchIndex + 1)
+        }
+
+        private func replaceCurrentMatch(in textView: NSTextView) {
+            guard currentMatchIndex >= 0, currentMatchIndex < matchRanges.count else { return }
+            let range = matchRanges[currentMatchIndex]
+            textView.insertText(parent.replaceText, replacementRange: range)
+            parent.text = textView.string
+            refreshMatches(in: textView)
+        }
+
+        private func replaceAllMatches(in textView: NSTextView) {
+            guard !matchRanges.isEmpty, let textStorage = textView.textStorage else { return }
+
+            textStorage.beginEditing()
+            for range in matchRanges.reversed() {
+                textStorage.replaceCharacters(in: range, with: parent.replaceText)
+            }
+            textStorage.endEditing()
+            textView.didChangeText()
+            parent.text = textView.string
+            refreshMatches(in: textView)
+        }
+
+        func applyTextStyling(to textView: NSTextView? = nil) {
+            guard let textView = textView ?? self.textView else { return }
+
+            let fontSize = parent.theme.editorFontSize * parent.zoomLevel
+            let font = NSFont(name: parent.theme.editorFontName, size: fontSize)
+                ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.lineSpacing = parent.theme.editorLineSpacing
+
+            let activeAttributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .paragraphStyle: paragraphStyle,
+                .foregroundColor: NSColor.textColor
+            ]
+            let dimmedAttributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .paragraphStyle: paragraphStyle,
+                .foregroundColor: NSColor.textColor.withAlphaComponent(0.3)
+            ]
+
+            textView.defaultParagraphStyle = paragraphStyle
+            textView.typingAttributes = activeAttributes
+
+            guard let storage = textView.textStorage else { return }
+            let nsText = textView.string as NSString
+            let fullRange = NSRange(location: 0, length: nsText.length)
+
+            if let layoutManager = textView.layoutManager {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+            }
+
+            storage.beginEditing()
+            if nsText.length > 0 {
+                storage.setAttributes(parent.focusMode ? dimmedAttributes : activeAttributes, range: fullRange)
+
+                if parent.focusMode {
+                    var location = min(textView.selectedRange().location, nsText.length)
+                    if location == nsText.length && location > 0 {
+                        location -= 1
+                    }
+                    let paragraphRange = nsText.paragraphRange(for: NSRange(location: location, length: 0))
+                    storage.addAttributes(activeAttributes, range: paragraphRange)
+                }
+            }
+            storage.endEditing()
+
+            guard let layoutManager = textView.layoutManager, !matchRanges.isEmpty else { return }
+            for (index, range) in matchRanges.enumerated() {
+                let color = index == currentMatchIndex
+                    ? NSColor.controlAccentColor.withAlphaComponent(0.35)
+                    : NSColor.systemYellow.withAlphaComponent(0.3)
+                layoutManager.addTemporaryAttributes([.backgroundColor: color], forCharacterRange: range)
+            }
         }
 
         func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
@@ -1525,6 +2005,8 @@ struct RawCodeEditor: NSViewRepresentable {
                 textView.setSelectedRange(NSRange(location: range.location + offset, length: 0))
             }
             parent.text = textView.string
+            applyTextStyling(to: textView)
+            syncFindState(in: textView, forceRefresh: true)
         }
     }
 }

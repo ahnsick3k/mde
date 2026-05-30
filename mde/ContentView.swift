@@ -1,16 +1,30 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var appState = AppState()
+    @StateObject private var appState = AppState.shared
+    @State private var showGlobalSearch = false
+    @State private var showQuickOpen = false
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $appState.sidebarVisibility) {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 300)
-        } detail: {
-            LiveEditorView()
+        ZStack {
+            NavigationSplitView(columnVisibility: $appState.sidebarVisibility) {
+                SidebarView()
+                    .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 300)
+            } detail: {
+                LiveEditorView()
+            }
+            .navigationSplitViewStyle(.balanced)
+
+            if showGlobalSearch {
+                SearchPanelView(isPresented: $showGlobalSearch)
+                    .zIndex(1)
+            }
+
+            if showQuickOpen {
+                QuickOpenView(isPresented: $showQuickOpen)
+                    .zIndex(2)
+            }
         }
-        .navigationSplitViewStyle(.balanced)
         .preferredColorScheme(appState.preferredColorScheme)
         .environmentObject(appState)
         .onAppear {
@@ -27,6 +41,33 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .mdeSave)) { _ in
             guard NSApp.keyWindow == appState.windowRef else { return }
             appState.saveCurrentFile()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeShowFind)) { _ in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            appState.presentFindReplace(showReplace: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeShowFindReplace)) { _ in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            appState.presentFindReplace(showReplace: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeExport)) { notif in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard let rawFormat = notif.object as? String,
+                  let format = ExportService.Format(rawValue: rawFormat) else { return }
+
+            let suggestedName = appState.selectedFile?.url.deletingPathExtension().lastPathComponent ?? "Document"
+            let isDark = appState.preferredColorScheme == .dark || appState.theme.appearance == .dark
+
+            NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                ExportService.export(
+                    markdown: appState.currentContent,
+                    suggestedName: suggestedName,
+                    format: format,
+                    theme: appState.theme,
+                    isDark: isDark
+                )
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeFormat)) { notif in
             guard NSApp.keyWindow == appState.windowRef else { return }
@@ -63,6 +104,20 @@ struct ContentView: View {
                let tab = appState.openTabs.first(where: { $0.id == id }) {
                 appState.closeTab(tab)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeGlobalSearch)) { _ in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            showQuickOpen = false
+            showGlobalSearch = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeQuickOpen)) { _ in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            showGlobalSearch = false
+            showQuickOpen = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeToggleFocusMode)) { _ in
+            guard NSApp.keyWindow == appState.windowRef else { return }
+            appState.focusMode.toggle()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeSwitchTab)) { notif in
             guard NSApp.keyWindow == appState.windowRef else { return }
