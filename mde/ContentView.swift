@@ -4,6 +4,12 @@ struct ContentView: View {
     @StateObject private var appState = AppState.shared
     @State private var showGlobalSearch = false
     @State private var showQuickOpen = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isActiveCommandWindow: Bool {
+        guard let window = appState.windowRef else { return false }
+        return NSApp.keyWindow == window
+    }
 
     var body: some View {
         ZStack {
@@ -31,37 +37,37 @@ struct ContentView: View {
             appState.loadRootDirectory()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeNewFile)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.createNewFile()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeOpenFolder)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.openFolder()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeSave)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.saveCurrentFile()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeShowFind)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.presentFindReplace(showReplace: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeShowFindReplace)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.presentFindReplace(showReplace: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeExport)) { notif in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             guard let rawFormat = notif.object as? String,
                   let format = ExportService.Format(rawValue: rawFormat) else { return }
 
             let suggestedName = appState.selectedFile?.url.deletingPathExtension().lastPathComponent ?? "Document"
-            let isDark = appState.preferredColorScheme == .dark || appState.theme.appearance == .dark
+            let effectiveScheme = appState.preferredColorScheme ?? colorScheme
+            let isDark = effectiveScheme == .dark
 
-            NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            appState.syncEditorContent { markdown in
                 ExportService.export(
-                    markdown: appState.currentContent,
+                    markdown: markdown,
                     suggestedName: suggestedName,
                     format: format,
                     theme: appState.theme,
@@ -70,17 +76,18 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeFormat)) { notif in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
+            guard appState.selectedFile != nil else { return }
             if let type = notif.object as? MarkdownFormatting {
                 appState.applyFormatting(type)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeShowSettings)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
-            appState.showSettings = true
+            guard isActiveCommandWindow else { return }
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeToggleSidebar)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             switch appState.sidebarVisibility {
             case .detailOnly:
                 appState.sidebarVisibility = .all
@@ -89,7 +96,7 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeZoom)) { notif in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             if let action = notif.object as? String {
                 switch action {
                 case "in": appState.zoomIn()
@@ -99,31 +106,42 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeCloseTab)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             if let id = appState.activeTabId,
                let tab = appState.openTabs.first(where: { $0.id == id }) {
                 appState.closeTab(tab)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeGlobalSearch)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             showQuickOpen = false
             showGlobalSearch = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeQuickOpen)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             showGlobalSearch = false
             showQuickOpen = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeToggleFocusMode)) { _ in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             appState.focusMode.toggle()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mdeSwitchTab)) { notif in
-            guard NSApp.keyWindow == appState.windowRef else { return }
+            guard isActiveCommandWindow else { return }
             if let index = notif.object as? Int, index < appState.openTabs.count {
                 appState.switchToTab(appState.openTabs[index])
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .mdeScrollToHeading)) { notif in
+            guard isActiveCommandWindow else { return }
+            guard let heading = notif.object as? OutlineHeading,
+                  let fileURL = appState.selectedFile?.url else { return }
+            appState.activeEditorMode = EditorMode.code.rawValue
+            appState.revealSearchResult(
+                fileURL: fileURL,
+                selectedRange: NSRange(location: heading.location, length: max(heading.title.utf16.count, 1)),
+                lineNumber: heading.line
+            )
         }
         .background(WindowAccessor(appState: appState))
     }

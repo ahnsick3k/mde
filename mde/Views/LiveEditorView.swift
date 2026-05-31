@@ -27,6 +27,7 @@ enum EditorMode: Int, CaseIterable {
 
 struct LiveEditorView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var editorMode: EditorMode = .edit
     @State private var floatingMenuPosition: CGFloat? = nil
     @State private var isFloatingMenuExpanded = false
@@ -37,7 +38,7 @@ struct LiveEditorView: View {
     }
 
     private var isDarkMode: Bool {
-        appState.preferredColorScheme == .dark
+        (appState.preferredColorScheme ?? colorScheme) == .dark
     }
 
     var body: some View {
@@ -60,8 +61,16 @@ struct LiveEditorView: View {
             Divider()
 
             if let file = appState.selectedFile, !file.isDirectory {
-                editorContent(for: file)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                ZStack(alignment: .top) {
+                    editorContent(for: file)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    if appState.isFindBarVisible {
+                        FindReplaceView()
+                            .environmentObject(appState)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
             } else {
                 EmptyEditorStateView()
                     .environmentObject(appState)
@@ -85,7 +94,13 @@ struct LiveEditorView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 110)
 
-                Picker("", selection: $editorMode) {
+                Picker("", selection: Binding(
+                    get: { editorMode },
+                    set: { newMode in
+                        editorMode = newMode
+                        appState.defaultEditorMode = newMode.rawValue
+                    }
+                )) {
                     ForEach(EditorMode.allCases, id: \.rawValue) { mode in
                         Text(mode.label).tag(mode)
                     }
@@ -103,6 +118,7 @@ struct LiveEditorView: View {
         }
         .onAppear {
             editorMode = EditorMode(rawValue: appState.defaultEditorMode) ?? .edit
+            appState.activeEditorMode = editorMode.rawValue
         }
         .onChange(of: floatingMenuPosition) { _ in
             isFloatingMenuExpanded = false
@@ -111,6 +127,9 @@ struct LiveEditorView: View {
             if request != nil {
                 editorMode = .code
             }
+        }
+        .onChange(of: editorMode) { newMode in
+            appState.activeEditorMode = newMode.rawValue
         }
     }
 
@@ -406,6 +425,8 @@ struct TabItemView: View {
     @EnvironmentObject var appState: AppState
     let tab: OpenTab
     @State private var isHovered = false
+    @State private var isRenaming = false
+    @State private var renameText = ""
 
     private var isActive: Bool {
         appState.activeTabId == tab.id
@@ -417,9 +438,19 @@ struct TabItemView: View {
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
 
-            Text(tab.file.name)
-                .font(.system(size: 11, weight: isActive ? .medium : .regular))
-                .lineLimit(1)
+            if isRenaming {
+                TextField("", text: $renameText, onCommit: {
+                    commitRename()
+                })
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .frame(minWidth: 60, maxWidth: 200)
+                .onExitCommand { isRenaming = false }
+            } else {
+                Text(tab.file.name)
+                    .font(.system(size: 11, weight: isActive ? .medium : .regular))
+                    .lineLimit(1)
+            }
 
             if tab.isEdited {
                 Circle()
@@ -445,7 +476,29 @@ struct TabItemView: View {
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture { appState.switchToTab(tab) }
+        .onTapGesture(count: 2) {
+            renameText = tab.file.name
+            isRenaming = true
+        }
+        .onTapGesture(count: 1) { appState.switchToTab(tab) }
+    }
+
+    private func commitRename() {
+        isRenaming = false
+        let newName = renameText.trimmingCharacters(in: .whitespaces)
+        guard !newName.isEmpty, newName != tab.file.name else { return }
+        let newURL = tab.file.url.deletingLastPathComponent().appendingPathComponent(newName)
+        do {
+            try FileManager.default.moveItem(at: tab.file.url, to: newURL)
+            appState.refreshFileTree()
+            appState.refreshAllFolderTrees()
+            if let newFile = appState.findFileInFolderTrees(url: newURL) ?? appState.findFileItem(url: newURL, in: appState.fileTree) {
+                appState.updateTabFile(tab, newFile: newFile)
+            }
+        } catch {
+            let errAlert = NSAlert(error: error)
+            errAlert.runModal()
+        }
     }
 }
 
@@ -664,12 +717,16 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
             }
 
             let selectedRange = textView.selectedRange()
-            guard selectedRange.length == 0 else {
+            guard selectedRange.location != NSNotFound, selectedRange.length == 0 else {
                 DispatchQueue.main.async { self.parent.isOnEmptyLine = nil }
                 return
             }
 
             let text = textView.string as NSString
+            guard selectedRange.location <= text.length else {
+                DispatchQueue.main.async { self.parent.isOnEmptyLine = nil }
+                return
+            }
             let lineRange = text.lineRange(for: NSRange(location: selectedRange.location, length: 0))
             let lineContent = text.substring(with: lineRange).trimmingCharacters(in: .newlines)
 
@@ -701,7 +758,8 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
         func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
             let range = textView.selectedRange()
             let text = textView.string as NSString
-            let selected = text.substring(with: range)
+            guard range.location != NSNotFound, range.upperBound <= text.length else { return }
+            let selected = range.length > 0 ? text.substring(with: range) : ""
 
             let replacement: String
             var cursorOffset: Int = 0
@@ -768,15 +826,20 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
         // MARK: - Markdown Styling
 
         func applyMarkdownStyling() {
-            guard let textView = textView else { return }
+            guard let textView = textView, let storage = textView.textStorage else { return }
             let text = textView.string
             let fullRange = NSRange(location: 0, length: (text as NSString).length)
-            let storage = textView.textStorage!
             let theme = parent.theme
 
             let selectedRange = textView.selectedRange()
             let nsText = text as NSString
-            let cursorLineRange = nsText.lineRange(for: NSRange(location: selectedRange.location, length: 0))
+            let safeCursorLocation: Int
+            if selectedRange.location == NSNotFound || selectedRange.location > nsText.length {
+                safeCursorLocation = 0
+            } else {
+                safeCursorLocation = selectedRange.location
+            }
+            let cursorLineRange = nsText.lineRange(for: NSRange(location: safeCursorLocation, length: 0))
 
             let baseFont = NSFont(name: theme.previewFontName, size: theme.previewFontSize)
                 ?? NSFont.systemFont(ofSize: theme.previewFontSize)
@@ -1154,6 +1217,7 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
                 if match.numberOfRanges >= 3 {
                     let textRange = match.range(at: 1)
                     let urlRange = match.range(at: 2)
+                    guard urlRange.location != NSNotFound, urlRange.upperBound <= nsText.length else { continue }
                     let urlString = nsText.substring(with: urlRange)
 
                     storage.addAttributes([
@@ -1270,8 +1334,9 @@ struct LiveMarkdownTextEditor: NSViewRepresentable {
 
                         // Style pipe characters
                         let nsLine = line as NSString
+                        let pipeValue = UInt16(124) // "|"
                         for charIdx in 0..<nsLine.length {
-                            if nsLine.character(at: charIdx) == Character("|").asciiValue! {
+                            if nsLine.character(at: charIdx) == pipeValue {
                                 let pipeRange = NSRange(location: location + charIdx, length: 1)
                                 storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.6), range: pipeRange)
                             }
@@ -1976,7 +2041,8 @@ struct RawCodeEditor: NSViewRepresentable {
         func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
             let range = textView.selectedRange()
             let nsText = textView.string as NSString
-            let selected = nsText.substring(with: range)
+            guard range.location != NSNotFound, range.upperBound <= nsText.length else { return }
+            let selected = range.length > 0 ? nsText.substring(with: range) : ""
 
             let replacement: String
             var offset = 0

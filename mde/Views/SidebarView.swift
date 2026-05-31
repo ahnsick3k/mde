@@ -77,6 +77,13 @@ struct SidebarView: View {
                     }
                 }
             }
+
+            // Outline panel
+            if appState.selectedFile != nil && !appState.currentContent.isEmpty {
+                Divider()
+                OutlineView()
+                    .frame(maxHeight: 200)
+            }
         }
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -219,6 +226,12 @@ struct FileTreeRow: View {
             }
         }
         .contextMenu {
+            if item.isDirectory {
+                Button("New File") {
+                    appState.createNewFile(in: item.url)
+                }
+                Divider()
+            }
             Button("Rename...") {
                 appState.renameFile(item)
             }

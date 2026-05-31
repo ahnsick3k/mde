@@ -44,7 +44,9 @@ struct Theme: Codable, Equatable {
     // MARK: - Persistence
 
     private static var settingsURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mde-theme.json")
+        }
         let dir = appSupport.appendingPathComponent("mde")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("theme.json")

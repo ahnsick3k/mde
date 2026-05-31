@@ -17,7 +17,7 @@ enum FileSortOrder: String, CaseIterable {
 
 struct OpenTab: Identifiable, Equatable, Hashable {
     let id: UUID
-    let file: FileItem
+    var file: FileItem
     var content: String
     var isEdited: Bool
 
@@ -86,6 +86,23 @@ struct FindReplaceActionRequest: Equatable {
     }
 }
 
+final class EditorContentSyncRequest {
+    private var isResolved = false
+    private let fallbackContent: String
+    private let completion: (String) -> Void
+
+    init(fallbackContent: String, completion: @escaping (String) -> Void) {
+        self.fallbackContent = fallbackContent
+        self.completion = completion
+    }
+
+    func resolve(with content: String? = nil) {
+        guard !isResolved else { return }
+        isResolved = true
+        completion(content ?? fallbackContent)
+    }
+}
+
 class AppState: ObservableObject {
     static let shared = AppState()
 
@@ -98,6 +115,9 @@ class AppState: ObservableObject {
     @Published var theme: Theme {
         didSet {
             theme.save()
+            if preferredColorScheme != theme.colorScheme {
+                preferredColorScheme = theme.colorScheme
+            }
             updateEffectiveEditorFontSize()
         }
     }
@@ -114,8 +134,18 @@ class AppState: ObservableObject {
     @Published var isEdited: Bool = false
 
     // MARK: - Tabs
-    @Published var openTabs: [OpenTab] = []
-    @Published var activeTabId: UUID?
+    @Published var openTabs: [OpenTab] = [] {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            persistTabSessionIfNeeded()
+        }
+    }
+    @Published var activeTabId: UUID? {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            persistTabSessionIfNeeded()
+        }
+    }
 
     // MARK: - Sorting
     @Published var sortOrder: FileSortOrder = .name
@@ -137,12 +167,39 @@ class AppState: ObservableObject {
     @Published var findMatchCount: Int = 0
     @Published var currentFindMatchIndex: Int = 0
     @Published var findActionRequest: FindReplaceActionRequest?
+    @Published var activeEditorMode: Int = 0
 
     // MARK: - General Settings
-    @Published var autoSaveOnSwitch: Bool = true
-    @Published var confirmCloseEditedTab: Bool = false
-    @Published var restoreTabsOnLaunch: Bool = false
-    @Published var defaultEditorMode: Int = 0
+    @Published var autoSaveOnSwitch: Bool = true {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            saveGeneralSettings()
+        }
+    }
+    @Published var confirmCloseEditedTab: Bool = false {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            saveGeneralSettings()
+        }
+    }
+    @Published var restoreTabsOnLaunch: Bool = false {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            saveGeneralSettings()
+            if restoreTabsOnLaunch {
+                persistTabSessionIfNeeded()
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.savedTabPathsKey)
+                UserDefaults.standard.removeObject(forKey: Self.savedActiveTabPathKey)
+            }
+        }
+    }
+    @Published var defaultEditorMode: Int = 0 {
+        didSet {
+            guard !isLoadingPersistedState else { return }
+            saveGeneralSettings()
+        }
+    }
 
     // MARK: - Window Reference (for multi-window command routing)
     weak var windowRef: NSWindow?
@@ -189,11 +246,24 @@ class AppState: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Documents/mde-notes")
+    private var pendingProgrammaticContentSnapshot: String?
+    private var isLoadingPersistedState = false
+    private var hasRestoredTabSession = false
+    private var savedTabURLsToRestore: [URL] = []
+    private var savedActiveTabURLToRestore: URL?
 
     private static let recentFilesKey = "recentFiles"
+    private static let autoSaveOnSwitchKey = "autoSaveOnSwitch"
+    private static let confirmCloseEditedTabKey = "confirmCloseEditedTab"
+    private static let restoreTabsOnLaunchKey = "restoreTabsOnLaunch"
+    private static let defaultEditorModeKey = "defaultEditorMode"
+    private static let savedTabPathsKey = "savedOpenTabs"
+    private static let savedActiveTabPathKey = "savedActiveTab"
 
     private static var workspacesURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mde-workspaces.json")
+        }
         let dir = appSupport.appendingPathComponent("mde")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("workspaces.json")
@@ -201,20 +271,27 @@ class AppState: ObservableObject {
 
     init() {
         self.theme = Theme.load()
+        self.preferredColorScheme = self.theme.colorScheme
         self.effectiveEditorFontSize = self.theme.editorFontSize * self.zoomLevel
         loadWorkspaceFolders()
+        isLoadingPersistedState = true
+        loadGeneralSettings()
         loadRecentFiles()
+        loadSavedTabSession()
+        isLoadingPersistedState = false
+        activeEditorMode = defaultEditorMode
 
         $currentContent
             .dropFirst()
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] content in
                 guard let self = self else { return }
-                self.isEdited = true
-                if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
-                    self.openTabs[idx].content = self.currentContent
-                    self.openTabs[idx].isEdited = true
+                if self.pendingProgrammaticContentSnapshot == content {
+                    self.pendingProgrammaticContentSnapshot = nil
+                    return
                 }
+                self.isEdited = true
+                self.captureActiveTabState(markEdited: true)
             }
             .store(in: &cancellables)
     }
@@ -293,6 +370,96 @@ class AppState: ObservableObject {
         saveRecentFiles()
     }
 
+    private func loadGeneralSettings() {
+        let defaults = UserDefaults.standard
+        autoSaveOnSwitch = defaults.object(forKey: Self.autoSaveOnSwitchKey) as? Bool ?? true
+        confirmCloseEditedTab = defaults.object(forKey: Self.confirmCloseEditedTabKey) as? Bool ?? false
+        restoreTabsOnLaunch = defaults.object(forKey: Self.restoreTabsOnLaunchKey) as? Bool ?? false
+        defaultEditorMode = defaults.object(forKey: Self.defaultEditorModeKey) as? Int ?? 0
+    }
+
+    private func saveGeneralSettings() {
+        let defaults = UserDefaults.standard
+        defaults.set(autoSaveOnSwitch, forKey: Self.autoSaveOnSwitchKey)
+        defaults.set(confirmCloseEditedTab, forKey: Self.confirmCloseEditedTabKey)
+        defaults.set(restoreTabsOnLaunch, forKey: Self.restoreTabsOnLaunchKey)
+        defaults.set(defaultEditorMode, forKey: Self.defaultEditorModeKey)
+    }
+
+    private func loadSavedTabSession() {
+        guard restoreTabsOnLaunch else { return }
+        let defaults = UserDefaults.standard
+        savedTabURLsToRestore = (defaults.stringArray(forKey: Self.savedTabPathsKey) ?? [])
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        if let activePath = defaults.string(forKey: Self.savedActiveTabPathKey) {
+            let activeURL = URL(fileURLWithPath: activePath)
+            if FileManager.default.fileExists(atPath: activeURL.path) {
+                savedActiveTabURLToRestore = activeURL
+            }
+        }
+    }
+
+    private func persistTabSessionIfNeeded() {
+        guard restoreTabsOnLaunch else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(openTabs.map { $0.file.url.path }, forKey: Self.savedTabPathsKey)
+        let activePath = openTabs.first(where: { $0.id == activeTabId })?.file.url.path
+        defaults.set(activePath, forKey: Self.savedActiveTabPathKey)
+    }
+
+    private func restoreTabSessionIfNeeded() {
+        guard restoreTabsOnLaunch, !hasRestoredTabSession else { return }
+        hasRestoredTabSession = true
+        guard !savedTabURLsToRestore.isEmpty else { return }
+
+        let urlsToRestore = savedTabURLsToRestore
+        let activeURL = savedActiveTabURLToRestore
+        savedTabURLsToRestore = []
+        savedActiveTabURLToRestore = nil
+
+        for url in urlsToRestore where FileManager.default.fileExists(atPath: url.path) {
+            let directory = url.deletingLastPathComponent()
+            if rootDirectory == nil {
+                rootDirectory = directory
+            }
+            addWorkspaceFolder(directory)
+            openInTab(FileItem(url: url, isDirectory: false, children: nil), prepareCurrentTab: false)
+        }
+
+        if let activeURL,
+           let tab = openTabs.first(where: { $0.file.url == activeURL }) {
+            activateTab(tab)
+        }
+    }
+
+    private func setCurrentDocumentContent(_ content: String, isEdited: Bool) {
+        pendingProgrammaticContentSnapshot = content
+        currentContent = content
+        self.isEdited = isEdited
+    }
+
+    private func captureActiveTabState(markEdited: Bool? = nil) {
+        guard let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) else { return }
+        openTabs[idx].content = currentContent
+        openTabs[idx].isEdited = markEdited ?? isEdited
+    }
+
+    private func activateTab(_ tab: OpenTab) {
+        activeTabId = tab.id
+        selectedFile = tab.file
+        setCurrentDocumentContent(tab.content, isEdited: tab.isEdited)
+    }
+
+    private func prepareForDocumentTransition(_ completion: @escaping () -> Void) {
+        captureActiveTabState()
+        guard autoSaveOnSwitch, isEdited else {
+            completion()
+            return
+        }
+        saveCurrentFile(completion: completion)
+    }
+
     func openRecentFile(_ url: URL) {
         guard FileManager.default.fileExists(atPath: url.path) else {
             removeRecentFile(url)
@@ -352,7 +519,9 @@ class AppState: ObservableObject {
                 return true
             }
             if items[i].children != nil {
-                if toggleExpanded(url: url, in: &items[i].children!) {
+                var children = items[i].children!
+                if toggleExpanded(url: url, in: &children) {
+                    items[i].children = children
                     return true
                 }
             }
@@ -384,6 +553,7 @@ class AppState: ObservableObject {
         }
         refreshAllFolderTrees()
         refreshFileTree()
+        restoreTabSessionIfNeeded()
     }
 
     func refreshFileTree() {
@@ -430,12 +600,13 @@ class AppState: ObservableObject {
     }
 
     func selectFile(_ file: FileItem) {
-        if isEdited { saveCurrentFile() }
-        DispatchQueue.main.async { [self] in
+        guard !file.isDirectory else {
             selectedFile = file
-            if !file.isDirectory {
-                openInTab(file)
-            }
+            return
+        }
+
+        prepareForDocumentTransition { [weak self] in
+            self?.openInTab(file, prepareCurrentTab: false)
         }
     }
 
@@ -467,81 +638,131 @@ class AppState: ObservableObject {
 
     // MARK: - Tab Management
 
-    func openInTab(_ file: FileItem) {
-        recordRecentFile(file.url)
-        if let existingTab = openTabs.first(where: { $0.file.url == file.url }) {
-            activeTabId = existingTab.id
-            currentContent = existingTab.content
-            isEdited = existingTab.isEdited
-        } else {
-            let content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
-            let tab = OpenTab(file: file, content: content)
-            openTabs.append(tab)
-            activeTabId = tab.id
-            currentContent = content
-            isEdited = false
+    func openInTab(_ file: FileItem, prepareCurrentTab: Bool = true) {
+        let openAction = { [weak self] in
+            guard let self = self else { return }
+            self.recordRecentFile(file.url)
+            if let existingTab = self.openTabs.first(where: { $0.file.url == file.url }) {
+                self.activateTab(existingTab)
+            } else {
+                let content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
+                let tab = OpenTab(file: file, content: content)
+                self.openTabs.append(tab)
+                self.activateTab(tab)
+            }
+            self.selectedFile = file
         }
-        selectedFile = file
-        recordRecentFile(file.url)
+
+        if prepareCurrentTab {
+            prepareForDocumentTransition(openAction)
+        } else {
+            openAction()
+        }
     }
 
     func closeTab(_ tab: OpenTab) {
-        if tab.isEdited {
-            let contentToSave = (tab.id == activeTabId) ? currentContent : tab.content
-            try? contentToSave.write(to: tab.file.url, atomically: true, encoding: .utf8)
+        if tab.id == activeTabId {
+            syncEditorContent { [weak self] syncedContent in
+                self?.performCloseTab(tab, synchronizedContent: syncedContent)
+            }
+        } else {
+            performCloseTab(tab)
         }
+    }
+
+    private func performCloseTab(_ tab: OpenTab, synchronizedContent: String? = nil) {
+        var updatedTab = tab
+        if tab.id == activeTabId, let synchronizedContent {
+            updatedTab.content = synchronizedContent
+            updatedTab.isEdited = isEdited
+        }
+
+        if updatedTab.isEdited {
+            let contentToSave = updatedTab.content
+            if confirmCloseEditedTab {
+                let alert = NSAlert()
+                alert.messageText = "Close edited tab?"
+                alert.informativeText = "Do you want to save changes to \(updatedTab.file.name)?"
+                alert.addButton(withTitle: "Save")
+                alert.addButton(withTitle: "Don't Save")
+                alert.addButton(withTitle: "Cancel")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn:
+                    do {
+                        try writeContentWithBackup(contentToSave, to: updatedTab.file.url)
+                    } catch {
+                        showErrorAlert(title: "Save Failed", error: error)
+                        return
+                    }
+                case .alertSecondButtonReturn:
+                    break
+                default:
+                    return
+                }
+            } else {
+                do {
+                    try writeContentWithBackup(contentToSave, to: updatedTab.file.url)
+                } catch {
+                    showErrorAlert(title: "Save Failed", error: error)
+                    return
+                }
+            }
+        }
+
         openTabs.removeAll { $0.id == tab.id }
         if activeTabId == tab.id {
             if let lastTab = openTabs.last {
-                activeTabId = lastTab.id
-                selectedFile = lastTab.file
-                currentContent = lastTab.content
-                isEdited = lastTab.isEdited
+                activateTab(lastTab)
             } else {
                 activeTabId = nil
                 selectedFile = nil
-                currentContent = ""
-                isEdited = false
+                setCurrentDocumentContent("", isEdited: false)
             }
         }
     }
 
     func switchToTab(_ tab: OpenTab) {
-        if isEdited, let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) {
-            openTabs[idx].content = currentContent
-            openTabs[idx].isEdited = true
-        }
-        activeTabId = tab.id
-        selectedFile = tab.file
-        currentContent = tab.content
-        isEdited = tab.isEdited
-    }
-
-    func syncEditorContent(completion: @escaping () -> Void) {
-        NotificationCenter.default.post(name: .mdeFlushContent, object: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            completion()
+        guard tab.id != activeTabId else { return }
+        prepareForDocumentTransition { [weak self] in
+            self?.activateTab(tab)
         }
     }
 
-    func saveCurrentFile() {
-        guard let file = selectedFile, !file.isDirectory else { return }
+    func syncEditorContent(completion: @escaping (String) -> Void) {
+        guard activeEditorMode == 0 else {
+            completion(currentContent)
+            return
+        }
+
+        let request = EditorContentSyncRequest(fallbackContent: currentContent, completion: completion)
+        NotificationCenter.default.post(name: .mdeFlushContent, object: request)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            request.resolve(with: self?.currentContent)
+        }
+    }
+
+    func saveCurrentFile(completion: (() -> Void)? = nil) {
+        guard let file = selectedFile, !file.isDirectory else {
+            completion?()
+            return
+        }
         let fileToSave = file
-        let contentToSave = currentContent
         let activeTabIdAtSave = activeTabId
-        syncEditorContent { [weak self, fileToSave, contentToSave, activeTabIdAtSave] in
+        syncEditorContent { [weak self, fileToSave, activeTabIdAtSave] syncedContent in
             guard let self = self else { return }
             do {
-                try self.writeContentWithBackup(contentToSave, to: fileToSave.url)
+                try self.writeContentWithBackup(syncedContent, to: fileToSave.url)
                 if self.selectedFile?.url == fileToSave.url {
-                    self.isEdited = false
+                    self.setCurrentDocumentContent(syncedContent, isEdited: false)
                 }
                 if let idx = self.openTabs.firstIndex(where: { $0.id == activeTabIdAtSave }) {
-                    self.openTabs[idx].content = contentToSave
+                    self.openTabs[idx].content = syncedContent
                     self.openTabs[idx].isEdited = false
                 }
+                completion?()
             } catch {
                 self.showErrorAlert(title: "Save Failed", error: error)
+                completion?()
             }
         }
     }
@@ -576,14 +797,14 @@ class AppState: ObservableObject {
         return findFileInFolderTrees(url: url)
     }
 
-    private func findFileInFolderTrees(url: URL) -> FileItem? {
+    func findFileInFolderTrees(url: URL) -> FileItem? {
         for (_, items) in folderFileTrees {
             if let found = findFileItem(url: url, in: items) { return found }
         }
         return nil
     }
 
-    private func findFileItem(url: URL, in items: [FileItem]) -> FileItem? {
+    func findFileItem(url: URL, in items: [FileItem]) -> FileItem? {
         for item in items {
             if item.url == url { return item }
             if let children = item.children, let found = findFileItem(url: url, in: children) {
@@ -591,6 +812,15 @@ class AppState: ObservableObject {
             }
         }
         return nil
+    }
+
+    func updateTabFile(_ tab: OpenTab, newFile: FileItem) {
+        if let index = openTabs.firstIndex(where: { $0.id == tab.id }) {
+            openTabs[index] = OpenTab(file: newFile, content: openTabs[index].content)
+            if activeTabId == tab.id {
+                selectFile(newFile)
+            }
+        }
     }
 
     func openFolder() {

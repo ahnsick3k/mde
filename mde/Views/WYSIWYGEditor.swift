@@ -1,10 +1,135 @@
 import SwiftUI
-import WebKit
+import AppKit
 
-/// WKWebView-based WYSIWYG markdown editor (Typora-style)
-/// - Renders markdown as full HTML (tables, math, images, etc.)
-/// - contentEditable allows inline editing
-/// - Changes convert back to markdown automatically
+private extension NSAttributedString.Key {
+    static let mdeDecorationKind = NSAttributedString.Key("mdeDecorationKind")
+    static let mdeDecorationLabel = NSAttributedString.Key("mdeDecorationLabel")
+    static let mdeDecorationColor = NSAttributedString.Key("mdeDecorationColor")
+}
+
+private extension NSRange {
+    var upperBound: Int { location + length }
+
+    func intersects(_ other: NSRange) -> Bool {
+        guard location != NSNotFound, other.location != NSNotFound else { return false }
+        return max(location, other.location) < min(upperBound, other.upperBound)
+    }
+}
+
+private extension String {
+    var nsRange: NSRange {
+        NSRange(location: 0, length: (self as NSString).length)
+    }
+}
+
+private extension CodableColor {
+    func resolvedNSColor(default defaultColor: NSColor, isBackground: Bool = false) -> NSColor {
+        if red == -1 {
+            return isBackground ? defaultColor : .clear
+        }
+        if red == -2 {
+            return defaultColor
+        }
+        return NSColor(
+            calibratedRed: CGFloat(red),
+            green: CGFloat(green),
+            blue: CGFloat(blue),
+            alpha: CGFloat(opacity)
+        )
+    }
+}
+
+private extension NSColor {
+    static func mdeHex(_ hex: String, fallback: NSColor = .controlAccentColor) -> NSColor {
+        var sanitized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitized.hasPrefix("#") {
+            sanitized.removeFirst()
+        }
+        guard sanitized.count == 6, let value = Int(sanitized, radix: 16) else {
+            return fallback
+        }
+
+        return NSColor(
+            calibratedRed: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+
+    func multipliedAlpha(_ factor: CGFloat) -> NSColor {
+        guard factor < 1 else { return self }
+        return withAlphaComponent(alphaComponent * factor)
+    }
+}
+
+private final class TyporaLayoutManager: NSLayoutManager {
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+
+        guard let textStorage else { return }
+        let nsText = textStorage.string as NSString
+
+        enumerateLineFragments(forGlyphRange: glyphsToShow) { [weak self] lineRect, _, _, glyphRange, _ in
+            guard let self else { return }
+            let charRange = self.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            guard charRange.location < nsText.length else { return }
+
+            let paragraphRange = nsText.paragraphRange(for: NSRange(location: charRange.location, length: 0))
+            guard charRange.location == paragraphRange.location else { return }
+            guard let kind = textStorage.attribute(.mdeDecorationKind, at: paragraphRange.location, effectiveRange: nil) as? String,
+                  let color = textStorage.attribute(.mdeDecorationColor, at: paragraphRange.location, effectiveRange: nil) as? NSColor else {
+                return
+            }
+
+            switch kind {
+            case "marker":
+                let label = (textStorage.attribute(.mdeDecorationLabel, at: paragraphRange.location, effectiveRange: nil) as? String) ?? "•"
+                let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: color
+                ]
+                let size = (label as NSString).size(withAttributes: attributes)
+                let point = NSPoint(
+                    x: origin.x + lineRect.minX + 4,
+                    y: origin.y + lineRect.midY - (size.height / 2)
+                )
+                (label as NSString).draw(at: point, withAttributes: attributes)
+            case "quote":
+                let path = NSBezierPath()
+                let x = origin.x + lineRect.minX + 7
+                path.move(to: NSPoint(x: x, y: origin.y + lineRect.minY + 2))
+                path.line(to: NSPoint(x: x, y: origin.y + lineRect.maxY - 2))
+                path.lineWidth = 2
+                color.setStroke()
+                path.stroke()
+            case "hr":
+                let path = NSBezierPath()
+                let y = origin.y + lineRect.midY
+                path.move(to: NSPoint(x: origin.x + lineRect.minX + 6, y: y))
+                path.line(to: NSPoint(x: origin.x + lineRect.maxX - 6, y: y))
+                path.lineWidth = 1
+                color.setStroke()
+                path.stroke()
+            default:
+                break
+            }
+        }
+    }
+}
+
+private final class TyporaTextView: NSTextView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+struct WYSIWYGStyleConfiguration: Equatable {
+    let theme: Theme
+    let isDark: Bool
+    let focusMode: Bool
+    let zoomLevel: CGFloat
+}
+
 struct WYSIWYGEditor: NSViewRepresentable {
     @Binding var markdown: String
     var theme: Theme
@@ -24,1062 +149,1002 @@ struct WYSIWYGEditor: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        let contentController = WKUserContentController()
-        contentController.add(context.coordinator, name: "contentChanged")
-        contentController.add(context.coordinator, name: "ready")
-        config.userContentController = contentController
+    func makeNSView(context: Context) -> NSScrollView {
+        let textStorage = NSTextStorage()
+        let layoutManager = TyporaLayoutManager()
+        let textContainer = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = theme.wordWrap
+        textContainer.containerSize = NSSize(
+            width: theme.wordWrap ? 0 : CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textContainer.lineFragmentPadding = 0
 
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.pageZoom = zoomLevel
+        textStorage.addLayoutManager(layoutManager)
+        layoutManager.addTextContainer(textContainer)
 
-        // Transparent WKWebView — HTML CSS handles all background colors
-        webView.setValue(false, forKey: "drawsBackground")
-        // Set underpage color for overscroll/rubber-banding area
-        let bgColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : NSColor.white
-        webView.underPageBackgroundColor = bgColor
+        let textView = TyporaTextView(frame: .zero, textContainer: textContainer)
+        textView.delegate = context.coordinator
+        textView.allowsUndo = true
+        textView.isRichText = true
+        textView.importsGraphics = false
+        textView.allowsImageEditing = false
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.usesFindBar = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = !theme.wordWrap
+        textView.autoresizingMask = theme.wordWrap ? [.width] : []
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainerInset = NSSize(width: 36, height: 24)
+        textView.string = markdown
 
-        let html = generateEditorHTML()
-        webView.loadHTMLString(html, baseURL: baseURL)
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = !theme.wordWrap
+        scrollView.drawsBackground = true
 
-        context.coordinator.webView = webView
-        return webView
+        context.coordinator.textView = textView
+        context.coordinator.lastStyleConfiguration = styleConfiguration
+        context.coordinator.configureAppearance(of: scrollView, textView: textView)
+        // Delay restyleAll until view is attached to window (appearance context available)
+        DispatchQueue.main.async {
+            context.coordinator.restyleAll(in: textView)
+            context.coordinator.syncFindState(in: textView, forceRefresh: true)
+        }
+        return scrollView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
         let coordinator = context.coordinator
         coordinator.parent = self
-        var shouldRefreshFind = false
+        coordinator.configureAppearance(of: scrollView, textView: textView)
 
-        if webView.pageZoom != zoomLevel {
-            webView.pageZoom = zoomLevel
-        }
-
-        if coordinator.lastBaseURL?.path != baseURL?.path {
-            coordinator.lastBaseURL = baseURL
-            coordinator.isReady = false
-            let html = generateEditorHTML()
-            webView.loadHTMLString(html, baseURL: baseURL)
-            return
-        }
-
-        // Update content if changed externally
-        if coordinator.isReady && markdown != coordinator.lastSentMarkdown {
-            coordinator.lastSentMarkdown = markdown
-            if let jsonData = try? JSONEncoder().encode(markdown),
-               let jsonString = String(data: jsonData, encoding: .utf8) {
-                webView.evaluateJavaScript("setMarkdown(\(jsonString))")
-                shouldRefreshFind = true
+        if let textContainer = textView.textContainer {
+            let wrapChanged = textContainer.widthTracksTextView != theme.wordWrap
+            if wrapChanged {
+                textContainer.widthTracksTextView = theme.wordWrap
+                textContainer.containerSize = NSSize(
+                    width: theme.wordWrap ? 0 : CGFloat.greatestFiniteMagnitude,
+                    height: CGFloat.greatestFiniteMagnitude
+                )
+                textView.isHorizontallyResizable = !theme.wordWrap
+                textView.autoresizingMask = theme.wordWrap ? [.width] : []
+                scrollView.hasHorizontalScroller = !theme.wordWrap
             }
         }
 
-        // Update theme
-        let darkChanged = coordinator.lastDark != isDark
-        if darkChanged {
-            coordinator.lastDark = isDark
-            webView.evaluateJavaScript("setTheme(\(isDark))")
-            let bgColor = isDark ? NSColor(red: 0.118, green: 0.118, blue: 0.118, alpha: 1) : NSColor.white
-            webView.underPageBackgroundColor = bgColor
+        var needsFullRestyle = coordinator.lastStyleConfiguration != styleConfiguration
+
+        if textView.string != markdown {
+            coordinator.isProgrammaticChange = true
+            let priorSelection = coordinator.clampedSelectionRanges(for: textView.selectedRanges, in: markdown)
+            textView.string = markdown
+            textView.selectedRanges = priorSelection
+            coordinator.isProgrammaticChange = false
+            needsFullRestyle = true
         }
 
-        if coordinator.lastFocusMode != focusMode {
-            coordinator.lastFocusMode = focusMode
-            webView.evaluateJavaScript("setFocusMode(\(focusMode))")
+        if needsFullRestyle {
+            coordinator.restyleAll(in: textView)
+            coordinator.lastStyleConfiguration = styleConfiguration
+        } else {
+            coordinator.refreshTypingAttributes(in: textView)
         }
 
-        // Handle formatting action
         if let action = formattingAction {
-            let cmd = formattingCommand(for: action)
-            webView.evaluateJavaScript(cmd)
-            shouldRefreshFind = true
+            coordinator.applyFormatting(action, to: textView)
             DispatchQueue.main.async {
                 self.formattingAction = nil
             }
         }
 
-        coordinator.syncFindState(in: webView, forceRefresh: shouldRefreshFind)
+        coordinator.syncFindState(in: textView, forceRefresh: needsFullRestyle)
     }
 
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "contentChanged")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "ready")
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.textView?.delegate = nil
     }
 
-    private func formattingCommand(for action: MarkdownFormatting) -> String {
-        switch action {
-        case .bold: return "applyFormat('bold')"
-        case .italic: return "applyFormat('italic')"
-        case .strikethrough: return "applyFormat('strikethrough')"
-        case .heading1: return "applyFormat('h1')"
-        case .heading2: return "applyFormat('h2')"
-        case .heading3: return "applyFormat('h3')"
-        case .codeInline: return "applyFormat('code')"
-        case .codeBlock: return "applyFormat('codeblock')"
-        case .bulletList: return "applyFormat('ul')"
-        case .numberedList: return "applyFormat('ol')"
-        case .taskList: return "applyFormat('tasklist')"
-        case .link: return "applyFormat('link')"
-        case .image: return "applyFormat('image')"
-        case .blockquote: return "applyFormat('blockquote')"
-        case .horizontalRule: return "applyFormat('hr')"
-        case .table: return "applyFormat('table')"
-        }
+    private var styleConfiguration: WYSIWYGStyleConfiguration {
+        WYSIWYGStyleConfiguration(theme: theme, isDark: isDark, focusMode: focusMode, zoomLevel: zoomLevel)
     }
 
-    // MARK: - Coordinator
-
-    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: WYSIWYGEditor
-        weak var webView: WKWebView?
-        var isReady = false
-        var lastSentMarkdown = ""
-        var lastDark = false
-        var lastFocusMode = false
-        var lastBaseURL: URL?
-        private var isReceivingUpdate = false
-        private var flushObserver: Any?
+        weak var textView: NSTextView?
+        var lastStyleConfiguration: WYSIWYGStyleConfiguration?
+        var isProgrammaticChange = false
+
+        private var matchRanges: [NSRange] = []
+        private var currentMatchIndex = -1
         private var lastFindQuery = ""
         private var lastFindCaseSensitive = false
         private var lastFindPresented = false
+        private var lastSearchedText = ""
         private var lastHandledFindActionID: UUID?
+        private var lastActiveLineRange = NSRange(location: NSNotFound, length: 0)
+        private var pendingEditedRange: NSRange?
+        private var pendingReplacement: String?
+        private var flushObserver: Any?
+
+         private let headingRegex = try! NSRegularExpression(pattern: "^(#{1,6})\\s+(.*)$")
+        private let taskRegex = try! NSRegularExpression(pattern: "^(\\s*)([-+*])\\s+\\[( |x|X)\\]\\s+")
+        private let bulletRegex = try! NSRegularExpression(pattern: "^(\\s*)([-+*])\\s+")
+        private let numberedRegex = try! NSRegularExpression(pattern: "^(\\s*)(\\d+\\.)\\s+")
+        private let quoteRegex = try! NSRegularExpression(pattern: "^(\\s{0,3})(>\\s?)+")
+        private let hrRegex = try! NSRegularExpression(pattern: "^\\s{0,3}(([-*_])(?:\\s*\\2){2,})\\s*$")
+        private let tableRowRegex = try! NSRegularExpression(pattern: "^\\|(.+)\\|\\s*$")
+        private let tableSepRegex = try! NSRegularExpression(pattern: "^\\|[\\s:]*-{3,}[\\s:]*")
+        private let codeRegex = try! NSRegularExpression(pattern: "`([^`\\n]+)`")
+        private let linkRegex = try! NSRegularExpression(pattern: "(?<!!)\\[([^\\]]+)\\]\\(([^\\)]+)\\)")
+        private let strikeRegex = try! NSRegularExpression(pattern: "~~([^~\\n]+)~~")
+        private let boldRegex = try! NSRegularExpression(pattern: "(?:\\*\\*([^*\\n]+)\\*\\*)|(?:__([^_\\n]+)__)")
+        private let italicRegex = try! NSRegularExpression(pattern: "(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)|(?<!_)_([^_\\n]+)_(?!_)")
 
         init(_ parent: WYSIWYGEditor) {
             self.parent = parent
-            self.lastDark = parent.isDark
-            self.lastFocusMode = parent.focusMode
-            self.lastBaseURL = parent.baseURL
             super.init()
-            // Listen for flush requests (triggered before save)
             flushObserver = NotificationCenter.default.addObserver(
-                forName: .mdeFlushContent, object: nil, queue: .main
-            ) { [weak self] _ in
-                self?.flushContent()
+                forName: .mdeFlushContent,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                self?.flushContent(request: notification.object as? EditorContentSyncRequest)
             }
         }
 
         deinit {
-            if let obs = flushObserver {
-                NotificationCenter.default.removeObserver(obs)
+            if let flushObserver {
+                NotificationCenter.default.removeObserver(flushObserver)
             }
         }
 
-        /// Immediately fetch current markdown from WebView and update binding
-        func flushContent() {
-            guard isReady, let webView = webView else { return }
-            webView.evaluateJavaScript("getMarkdown()") { [weak self] result, _ in
-                guard let self = self, let md = result as? String else { return }
-                self.lastSentMarkdown = md
-                DispatchQueue.main.async {
-                    self.parent.markdown = md
-                    if self.parent.isFindPresented {
-                        self.syncFindState(in: webView, forceRefresh: true)
-                    }
-                }
-            }
+        func configureAppearance(of scrollView: NSScrollView, textView: NSTextView) {
+            let appearance = NSAppearance(named: parent.isDark ? .darkAqua : .aqua)
+            scrollView.appearance = appearance
+            textView.appearance = appearance
+
+            let background = parent.theme.editorBackground.resolvedNSColor(
+                default: parent.isDark
+                    ? NSColor(calibratedWhite: 0.11, alpha: 1)
+                    : .white,
+                isBackground: true
+            )
+            let accent = NSColor.mdeHex(parent.theme.accentColorHex)
+
+            scrollView.backgroundColor = background
+            textView.backgroundColor = background
+            textView.drawsBackground = true
+            textView.insertionPointColor = accent
+            // Explicit textColor as safety net for any unstyled text
+            textView.textColor = parent.isDark
+                ? NSColor(calibratedWhite: 0.9, alpha: 1)
+                : NSColor(calibratedWhite: 0.1, alpha: 1)
         }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            if message.name == "ready" {
-                isReady = true
-                lastSentMarkdown = parent.markdown
-                if let jsonData = try? JSONEncoder().encode(parent.markdown),
-                   let jsonString = String(data: jsonData, encoding: .utf8) {
-                    webView?.evaluateJavaScript("setMarkdown(\(jsonString))")
-                }
-                webView?.evaluateJavaScript("setTheme(\(parent.isDark))")
-                webView?.evaluateJavaScript("setFocusMode(\(parent.focusMode))")
-                if let webView, parent.isFindPresented {
-                    syncFindState(in: webView, forceRefresh: true)
-                }
-            } else if message.name == "contentChanged" {
-                guard let md = message.body as? String else { return }
-                isReceivingUpdate = true
-                lastSentMarkdown = md
-                DispatchQueue.main.async {
-                    self.parent.markdown = md
-                    self.isReceivingUpdate = false
-                    if let webView = self.webView, self.parent.isFindPresented {
-                        self.syncFindState(in: webView, forceRefresh: true)
-                    }
-                }
-            }
+        func flushContent(request: EditorContentSyncRequest? = nil) {
+            request?.resolve(with: textView?.string ?? parent.markdown)
         }
 
-        func syncFindState(in webView: WKWebView, forceRefresh: Bool) {
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            pendingEditedRange = NSRange(location: affectedCharRange.location, length: (replacementString as NSString?)?.length ?? 0)
+            pendingReplacement = replacementString
+            return true
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView, !isProgrammaticChange else { return }
+            parent.markdown = textView.string
+
+            let currentLine = activeLineRange(in: textView)
+            let needsFullRestyle = pendingReplacement?.contains("\n") == true
+            if needsFullRestyle {
+                restyleAll(in: textView)
+            } else {
+                var targets: [NSRange] = [currentLine]
+                if lastActiveLineRange.location != NSNotFound {
+                    targets.append(lastActiveLineRange)
+                }
+                if let pendingEditedRange {
+                    targets.append(pendingEditedRange)
+                }
+                restyleParagraphs(in: textView, touching: targets)
+            }
+
+            pendingEditedRange = nil
+            pendingReplacement = nil
+            syncFindState(in: textView, forceRefresh: true)
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            let activeLine = activeLineRange(in: textView)
+            guard !NSEqualRanges(activeLine, lastActiveLineRange) else { return }
+            restyleParagraphs(in: textView, touching: [lastActiveLineRange, activeLine])
+            syncFindState(in: textView)
+        }
+
+        func syncFindState(in textView: NSTextView, forceRefresh: Bool = false) {
+            let textChanged = lastSearchedText != textView.string
             let shouldRefresh = forceRefresh ||
+                textChanged ||
                 lastFindPresented != parent.isFindPresented ||
                 lastFindQuery != parent.findQuery ||
                 lastFindCaseSensitive != parent.isFindCaseSensitive
 
             if shouldRefresh {
-                webView.evaluateJavaScript(findScript(named: "updateFindHighlights")) { [weak self] result, _ in
-                    self?.handleFindResult(result)
-                }
+                refreshMatches(in: textView)
                 lastFindPresented = parent.isFindPresented
                 lastFindQuery = parent.findQuery
                 lastFindCaseSensitive = parent.isFindCaseSensitive
+                lastSearchedText = textView.string
             }
 
             guard let request = parent.findActionRequest,
                   request.id != lastHandledFindActionID,
                   parent.isFindPresented else { return }
 
-            let command: String
             switch request.action {
             case .findNext:
-                command = "findNextMatch()"
+                moveToMatch(step: 1, in: textView)
             case .findPrevious:
-                command = "findPreviousMatch()"
+                moveToMatch(step: -1, in: textView)
             case .replaceCurrent:
-                command = "replaceCurrentMatch(\(quoted(parent.replaceText)))"
+                replaceCurrentMatch(in: textView)
             case .replaceAll:
-                command = "replaceAllMatches(\(quoted(parent.replaceText)))"
+                replaceAllMatches(in: textView)
             }
 
-            webView.evaluateJavaScript(command) { [weak self] result, _ in
-                self?.handleFindResult(result)
-            }
             lastHandledFindActionID = request.id
+            lastSearchedText = textView.string
         }
 
-        private func findScript(named name: String) -> String {
-            "\(name)(\(parent.isFindPresented), \(quoted(parent.findQuery)), \(parent.isFindCaseSensitive))"
-        }
+        func restyleAll(in textView: NSTextView) {
+            guard let storage = textView.textStorage else { return }
+            let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return }
 
-        private func quoted(_ value: String) -> String {
-            if let data = try? JSONEncoder().encode(value),
-               let string = String(data: data, encoding: .utf8) {
-                return string
+            let activeLine = activeLineRange(in: textView)
+            let activeParagraph = activeParagraphRange(in: textView)
+
+            storage.beginEditing()
+            var index = 0
+            while index < nsText.length {
+                let paragraphRange = nsText.paragraphRange(for: NSRange(location: index, length: 0))
+                styleParagraph(paragraphRange, activeLine: activeLine, activeParagraph: activeParagraph, in: textView)
+                index = paragraphRange.upperBound
+                if paragraphRange.length == 0 { break }
             }
-            return "\"\""
+            storage.endEditing()
+
+            lastActiveLineRange = activeLine
+            refreshTypingAttributes(in: textView)
         }
 
-        private func handleFindResult(_ result: Any?) {
-            guard let dict = result as? [String: Any] else {
+        func restyleParagraphs(in textView: NSTextView, touching targetRanges: [NSRange]) {
+            guard let storage = textView.textStorage else { return }
+            let nsText = textView.string as NSString
+            let paragraphs = paragraphRanges(in: nsText, touching: targetRanges)
+            guard !paragraphs.isEmpty else {
+                lastActiveLineRange = activeLineRange(in: textView)
+                refreshTypingAttributes(in: textView)
+                return
+            }
+
+            let activeLine = activeLineRange(in: textView)
+            let activeParagraph = activeParagraphRange(in: textView)
+            storage.beginEditing()
+            for paragraphRange in paragraphs {
+                styleParagraph(paragraphRange, activeLine: activeLine, activeParagraph: activeParagraph, in: textView)
+            }
+            storage.endEditing()
+
+            lastActiveLineRange = activeLine
+            refreshTypingAttributes(in: textView)
+        }
+
+        func refreshTypingAttributes(in textView: NSTextView) {
+            textView.defaultParagraphStyle = baseParagraphStyle()
+            textView.typingAttributes = rawBaseAttributes(alpha: 1)
+        }
+
+        func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
+            let range = textView.selectedRange()
+            let nsText = textView.string as NSString
+            guard range.location != NSNotFound, range.upperBound <= nsText.length else { return }
+            let selected = range.length > 0 ? nsText.substring(with: range) : ""
+
+            let replacement: String
+            let caretOffset: Int
+
+            switch formatting {
+            case .bold:
+                replacement = "**\(selected)**"
+                caretOffset = selected.isEmpty ? 2 : replacement.count
+            case .italic:
+                replacement = "_\(selected)_"
+                caretOffset = selected.isEmpty ? 1 : replacement.count
+            case .strikethrough:
+                replacement = "~~\(selected)~~"
+                caretOffset = selected.isEmpty ? 2 : replacement.count
+            case .heading1:
+                replacement = "# \(selected)"
+                caretOffset = replacement.count
+            case .heading2:
+                replacement = "## \(selected)"
+                caretOffset = replacement.count
+            case .heading3:
+                replacement = "### \(selected)"
+                caretOffset = replacement.count
+            case .codeInline:
+                replacement = "`\(selected)`"
+                caretOffset = selected.isEmpty ? 1 : replacement.count
+            case .codeBlock:
+                replacement = "```\n\(selected)\n```"
+                caretOffset = selected.isEmpty ? 4 : replacement.count
+            case .bulletList:
+                replacement = "- \(selected)"
+                caretOffset = replacement.count
+            case .numberedList:
+                replacement = "1. \(selected)"
+                caretOffset = replacement.count
+            case .taskList:
+                replacement = "- [ ] \(selected)"
+                caretOffset = replacement.count
+            case .link:
+                replacement = "[\(selected.isEmpty ? "text" : selected)](url)"
+                caretOffset = selected.isEmpty ? 1 : replacement.count
+            case .image:
+                replacement = "![\(selected.isEmpty ? "alt" : selected)](url)"
+                caretOffset = selected.isEmpty ? 2 : replacement.count
+            case .blockquote:
+                replacement = "> \(selected)"
+                caretOffset = replacement.count
+            case .horizontalRule:
+                replacement = "\n---\n"
+                caretOffset = replacement.count
+            case .table:
+                replacement = "| Header 1 | Header 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |"
+                caretOffset = replacement.count
+            }
+
+            textView.insertText(replacement, replacementRange: range)
+            if selected.isEmpty {
+                textView.setSelectedRange(NSRange(location: range.location + caretOffset, length: 0))
+            }
+            parent.markdown = textView.string
+            restyleAll(in: textView)
+            syncFindState(in: textView, forceRefresh: true)
+        }
+
+        private func refreshMatches(in textView: NSTextView) {
+            matchRanges = []
+            currentMatchIndex = -1
+            applyFindHighlights(in: textView)
+
+            guard parent.isFindPresented, !parent.findQuery.isEmpty else {
                 parent.onFindResult(0, 0)
                 return
             }
-            let count = (dict["count"] as? NSNumber)?.intValue ?? 0
-            let current = (dict["current"] as? NSNumber)?.intValue ?? 0
-            parent.onFindResult(count, current)
+
+            matchRanges = findMatches(
+                in: textView.string,
+                query: parent.findQuery,
+                caseSensitive: parent.isFindCaseSensitive
+            )
+            currentMatchIndex = matchRanges.isEmpty ? -1 : 0
+            applyFindHighlights(in: textView)
+
+            if currentMatchIndex >= 0 {
+                revealCurrentMatch(in: textView, focusEditor: false)
+            } else {
+                parent.onFindResult(0, 0)
+            }
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {}
-    }
+        private func applyFindHighlights(in textView: NSTextView) {
+            guard let layoutManager = textView.layoutManager else { return }
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            if fullRange.length > 0 {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+            }
 
-    // MARK: - HTML Generation
-
-    private func generateEditorHTML() -> String {
-        return """
-        <!DOCTYPE html>
-        <html class="\(isDark ? "dark" : "")">
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-        :root {
-            --bg: #ffffff;
-            --fg: #1e1e1e;
-            --code-bg: #f5f5f5;
-            --border: #e0e0e0;
-            --link: \(theme.accentColorHex);
-            --blockquote-border: #ddd;
-            --blockquote-bg: rgba(0,0,0,0.03);
-            --table-header-bg: #f0f0f0;
-            --selection: \(theme.accentColorHex)22;
-        }
-        .dark, .dark:root {
-            --bg: #1e1e1e;
-            --fg: #d4d4d4;
-            --code-bg: #2d2d2d;
-            --border: #404040;
-            --blockquote-border: #555;
-            --blockquote-bg: rgba(255,255,255,0.04);
-            --table-header-bg: #2a2a2a;
-            --selection: \(theme.accentColorHex)33;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        html {
-            min-height: 100%;
-            background: var(--bg);
-            color: var(--fg);
-        }
-        body {
-            min-height: 100%;
-            background: var(--bg);
-            color: var(--fg);
-        }
-        #editor {
-            font-family: '\(theme.previewFontName)', -apple-system, sans-serif;
-            font-size: \(theme.previewFontSize)px;
-            line-height: 1.75;
-            padding: 32px 48px;
-            max-width: \(Int(theme.previewMaxWidth))px;
-            margin: 0 auto;
-            min-height: 100vh;
-            outline: none;
-            word-wrap: break-word;
-            overflow-wrap: break-word;
-        }
-        #editor:focus { outline: none; }
-        #editor ::selection { background: var(--selection); }
-
-        /* Typography */
-        h1, h2, h3, h4, h5, h6 {
-            margin-top: 1.4em; margin-bottom: 0.4em; font-weight: 600; line-height: 1.3;
-        }
-        h1 { font-size: 2em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
-        h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
-        h3 { font-size: 1.25em; }
-        h4 { font-size: 1.1em; }
-        p { margin: 0.7em 0; }
-        a { color: var(--link); text-decoration: none; }
-        a:hover { text-decoration: underline; }
-
-        /* Code */
-        code {
-            font-family: '\(theme.previewCodeFontName)', 'SF Mono', Menlo, monospace;
-            font-size: \(theme.previewCodeFontSize)px;
-            background: var(--code-bg);
-            padding: 2px 6px;
-            border-radius: 4px;
-        }
-        pre {
-            background: var(--code-bg);
-            padding: 16px 20px;
-            border-radius: 8px;
-            overflow-x: auto;
-            margin: 1em 0;
-        }
-        pre code { background: none; padding: 0; font-size: \(theme.previewCodeFontSize)px; }
-
-        /* Blockquote */
-        blockquote {
-            border-left: 4px solid var(--blockquote-border);
-            margin: 1em 0;
-            padding: 0.5em 1.2em;
-            color: color-mix(in srgb, var(--fg) 70%, transparent);
-            background: var(--blockquote-bg);
-            border-radius: 4px;
+            guard !matchRanges.isEmpty else { return }
+            for (index, range) in matchRanges.enumerated() {
+                let color = index == currentMatchIndex
+                    ? NSColor.controlAccentColor.withAlphaComponent(0.32)
+                    : NSColor.systemYellow.withAlphaComponent(0.26)
+                layoutManager.addTemporaryAttributes([.backgroundColor: color], forCharacterRange: range)
+            }
         }
 
-        /* Tables */
-        table {
-            border-collapse: collapse;
-            width: 100%;
-            margin: 1em 0;
-            font-size: 0.95em;
-        }
-        th, td {
-            border: 1px solid var(--border);
-            padding: 10px 14px;
-            text-align: left;
-        }
-        th {
-            background: var(--table-header-bg);
-            font-weight: 600;
-        }
-        tr:hover td { background: var(--selection); }
+        private func findMatches(in text: String, query: String, caseSensitive: Bool) -> [NSRange] {
+            guard !query.isEmpty else { return [] }
+            let nsText = text as NSString
+            let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+            var ranges: [NSRange] = []
+            var searchRange = NSRange(location: 0, length: nsText.length)
 
-        /* Lists */
-        ul, ol { padding-left: 1.6em; margin: 0.6em 0; }
-        li { margin: 0.3em 0; }
-        li > ul, li > ol { margin: 0.2em 0; }
-        input[type="checkbox"] {
-            margin-right: 8px;
-            transform: scale(1.1);
-            cursor: pointer;
+            while searchRange.location < nsText.length {
+                let found = nsText.range(of: query, options: options, range: searchRange)
+                if found.location == NSNotFound { break }
+                ranges.append(found)
+                let nextLocation = found.location + max(found.length, 1)
+                if nextLocation >= nsText.length { break }
+                searchRange = NSRange(location: nextLocation, length: nsText.length - nextLocation)
+            }
+
+            return ranges
         }
 
-        /* Horizontal Rule */
-        hr {
-            border: none;
-            border-top: 1px solid var(--border);
-            margin: 2em 0;
+        private func moveToMatch(step: Int, in textView: NSTextView) {
+            guard !matchRanges.isEmpty else {
+                parent.onFindResult(0, 0)
+                return
+            }
+
+            currentMatchIndex = (currentMatchIndex + step + matchRanges.count) % matchRanges.count
+            applyFindHighlights(in: textView)
+            revealCurrentMatch(in: textView, focusEditor: true)
         }
 
-        /* Images */
-        img {
-            max-width: 100%;
-            border-radius: 6px;
-            margin: 0.8em 0;
+        private func revealCurrentMatch(in textView: NSTextView, focusEditor: Bool) {
+            guard currentMatchIndex >= 0, currentMatchIndex < matchRanges.count else { return }
+            let range = matchRanges[currentMatchIndex]
+            if focusEditor {
+                textView.window?.makeFirstResponder(textView)
+                textView.setSelectedRange(range)
+                textView.showFindIndicator(for: range)
+            }
+            textView.scrollRangeToVisible(range)
+            parent.onFindResult(matchRanges.count, currentMatchIndex + 1)
         }
 
-        /* Strikethrough */
-        del { opacity: 0.6; }
-
-        .mde-find-match {
-            background: rgba(255, 215, 0, 0.35);
-            border-radius: 3px;
-        }
-        .mde-find-match.current {
-            background: rgba(255, 149, 0, 0.55);
+        private func replaceCurrentMatch(in textView: NSTextView) {
+            guard currentMatchIndex >= 0, currentMatchIndex < matchRanges.count else { return }
+            textView.insertText(parent.replaceText, replacementRange: matchRanges[currentMatchIndex])
+            parent.markdown = textView.string
+            restyleAll(in: textView)
+            refreshMatches(in: textView)
         }
 
-        /* Task list */
-        ul.task-list { list-style: none; padding-left: 0.5em; }
-        ul.task-list li { display: flex; align-items: baseline; gap: 4px; }
-
-        /* Empty state */
-        #editor:empty:before {
-            content: 'Start writing...';
-            color: color-mix(in srgb, var(--fg) 30%, transparent);
-            pointer-events: none;
+        private func replaceAllMatches(in textView: NSTextView) {
+            guard !matchRanges.isEmpty, let storage = textView.textStorage else { return }
+            storage.beginEditing()
+            for range in matchRanges.reversed() {
+                storage.replaceCharacters(in: range, with: parent.replaceText)
+            }
+            storage.endEditing()
+            textView.didChangeText()
+            parent.markdown = textView.string
+            restyleAll(in: textView)
+            refreshMatches(in: textView)
         }
 
-        .focus-mode .focus-dim {
-            opacity: 0.3;
-            transition: opacity 0.15s ease;
-        }
-        .focus-mode .focus-active {
-            opacity: 1;
-        }
-        </style>
-        </head>
-        <body class="\(isDark ? "dark" : "")">
-        <div id="editor" contenteditable="true" spellcheck="true"></div>
+        private func paragraphRanges(in nsText: NSString, touching targetRanges: [NSRange]) -> [NSRange] {
+            guard nsText.length > 0 else { return [] }
+            var paragraphs: [NSRange] = []
 
-        <script>
-        // ===== Markdown Parser =====
-        function parseMarkdown(md) {
-            if (!md) return '<p><br></p>';
-            let html = '';
-            const lines = md.split('\\n');
-            let i = 0;
-
-            while (i < lines.length) {
-                const line = lines[i];
-
-                // Code block
-                if (line.startsWith('```')) {
-                    const lang = line.slice(3).trim();
-                    let code = '';
-                    i++;
-                    while (i < lines.length && !lines[i].startsWith('```')) {
-                        code += escapeHtml(lines[i]) + '\\n';
-                        i++;
+            for target in targetRanges where target.location != NSNotFound {
+                var safeStart = min(max(target.location, 0), max(nsText.length - 1, 0))
+                if safeStart == nsText.length, nsText.length > 0 {
+                    safeStart = nsText.length - 1
+                }
+                let safeLength = max(target.length, 0)
+                let endLocation = min(max(target.location + safeLength, safeStart), nsText.length)
+                var paragraph = nsText.paragraphRange(for: NSRange(location: safeStart, length: 0))
+                while true {
+                    paragraphs.append(paragraph)
+                    if paragraph.upperBound >= endLocation || paragraph.upperBound >= nsText.length {
+                        break
                     }
-                    if (i < lines.length) i++; // skip closing ```
-                    html += `<pre><code class="language-${lang}">${code.trimEnd()}</code></pre>\\n`;
-                    continue;
+                    paragraph = nsText.paragraphRange(for: NSRange(location: paragraph.upperBound, length: 0))
                 }
+            }
 
-                // Table
-                if (line.includes('|') && line.trim().startsWith('|') && i + 1 < lines.length && /^\\|[\\s\\-:|]+\\|$/.test(lines[i+1])) {
-                    html += renderTable(lines, i);
-                    while (i < lines.length && lines[i].includes('|') && lines[i].trim().startsWith('|')) { i++; }
-                    continue;
+            let sorted = paragraphs.sorted {
+                $0.location == $1.location ? $0.length < $1.length : $0.location < $1.location
+            }
+
+            var merged: [NSRange] = []
+            for range in sorted {
+                guard let last = merged.last else {
+                    merged.append(range)
+                    continue
                 }
-
-                // Heading
-                const headingMatch = line.match(/^(#{1,6})\\s+(.+)$/);
-                if (headingMatch) {
-                    const level = headingMatch[1].length;
-                    html += `<h${level}>${parseInline(headingMatch[2])}</h${level}>\\n`;
-                    i++;
-                    continue;
+                if last.intersects(range) || last.upperBound == range.location {
+                    merged[merged.count - 1] = NSRange(
+                        location: last.location,
+                        length: max(last.upperBound, range.upperBound) - last.location
+                    )
+                } else {
+                    merged.append(range)
                 }
+            }
+            return merged
+        }
 
-                // Horizontal rule
-                if (/^(---|\\*\\*\\*|___)\\s*$/.test(line.trim())) {
-                    html += '<hr>\\n';
-                    i++;
-                    continue;
-                }
+        private func styleParagraph(_ paragraphRange: NSRange, activeLine: NSRange, activeParagraph: NSRange, in textView: NSTextView) {
+            guard let storage = textView.textStorage else { return }
+            let nsText = textView.string as NSString
+            guard paragraphRange.location >= 0, paragraphRange.upperBound <= nsText.length else { return }
+            let visibleRange = trimmedVisibleRange(for: paragraphRange, in: nsText)
+            let paragraphText = visibleRange.length > 0 && visibleRange.upperBound <= nsText.length
+                ? nsText.substring(with: visibleRange) : ""
+            let isActiveLine = paragraphRange.intersects(activeLine)
+            let alpha: CGFloat = parent.focusMode && !paragraphRange.intersects(activeParagraph) ? 0.3 : 1
 
-                // Blockquote (supports empty > lines within block)
-                if (line.startsWith('>')) {
-                    let bqContent = '';
-                    while (i < lines.length && (lines[i].startsWith('> ') || lines[i] === '>')) {
-                        bqContent += (lines[i].startsWith('> ') ? lines[i].slice(2) : lines[i].slice(1)) + '\\n';
-                        i++;
+            if isActiveLine {
+                storage.setAttributes(rawBaseAttributes(alpha: alpha), range: paragraphRange)
+                applyRawSyntaxTint(in: paragraphText, visibleRange: visibleRange, storage: storage, alpha: alpha)
+                return
+            }
+
+            storage.setAttributes(renderedBaseAttributes(alpha: alpha), range: paragraphRange)
+            guard visibleRange.length > 0 else { return }
+
+            if hrRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
+                storage.addAttributes(hiddenMarkerAttributes(), range: visibleRange)
+                storage.addAttributes([
+                    .mdeDecorationKind: "hr",
+                    .mdeDecorationColor: ruleColor(alpha)
+                ], range: paragraphRange)
+                return
+            }
+
+            // Table rows: use monospace font, color pipe characters
+            if tableRowRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil ||
+               tableSepRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
+                let tableFont = codeFont()
+                let isSeparator = tableSepRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil
+                storage.addAttributes([
+                    .font: tableFont,
+                    .foregroundColor: isSeparator ? secondaryTextColor(alpha) : editorTextColor(alpha)
+                ], range: visibleRange)
+                // Color pipe characters
+                let pipeValue = UInt16(124)
+                let nsParaText = paragraphText as NSString
+                for i in 0..<nsParaText.length {
+                    if nsParaText.character(at: i) == pipeValue {
+                        let pipeRange = NSRange(location: visibleRange.location + i, length: 1)
+                        storage.addAttributes([
+                            .foregroundColor: linkColor(alpha)
+                        ], range: pipeRange)
                     }
-                    html += `<blockquote>${parseMarkdown(bqContent.trimEnd())}</blockquote>\\n`;
-                    continue;
                 }
+                return
+            }
 
-                // Task list
-                if (/^- \\[([ xX])\\]/.test(line)) {
-                    html += '<ul class="task-list">\\n';
-                    while (i < lines.length && /^- \\[([ xX])\\]/.test(lines[i])) {
-                        const checked = lines[i][3] === 'x' || lines[i][3] === 'X';
-                        const text = lines[i].slice(6);
-                        html += `<li><input type="checkbox" ${checked ? 'checked' : ''} onclick="toggleCheckbox(this)">${parseInline(text)}</li>\\n`;
-                        i++;
-                    }
-                    html += '</ul>\\n';
-                    continue;
+            var contentRange = visibleRange
+            var contentAttributes = renderedTextAttributes(alpha: alpha)
+            var hiddenPrefixRanges: [NSRange] = []
+            var decorationKind: String?
+            var decorationLabel: String?
+            var decorationColor: NSColor?
+            let paragraphStyle = baseParagraphStyle()
+
+            if let match = headingRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let prefixLength = min(match.range(at: 1).length + 1, visibleRange.length)
+                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                contentRange = NSRange(
+                    location: visibleRange.location + prefixLength,
+                    length: max(visibleRange.length - prefixLength, 0)
+                )
+                contentAttributes = headingAttributes(level: match.range(at: 1).length, alpha: alpha)
+            } else if let match = taskRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let checked = (paragraphText as NSString)
+                    .substring(with: match.range(at: 3))
+                    .lowercased() == "x"
+                let prefixLength = match.range.length
+                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                contentRange = NSRange(
+                    location: visibleRange.location + prefixLength,
+                    length: max(visibleRange.length - prefixLength, 0)
+                )
+                paragraphStyle.firstLineHeadIndent = 24
+                paragraphStyle.headIndent = 24
+                decorationKind = "marker"
+                decorationLabel = checked ? "☑" : "☐"
+                decorationColor = secondaryTextColor(alpha)
+            } else if let match = numberedRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let prefixLength = match.range.length
+                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                contentRange = NSRange(
+                    location: visibleRange.location + prefixLength,
+                    length: max(visibleRange.length - prefixLength, 0)
+                )
+                paragraphStyle.firstLineHeadIndent = 28
+                paragraphStyle.headIndent = 28
+                decorationKind = "marker"
+                decorationLabel = (paragraphText as NSString).substring(with: match.range(at: 2))
+                decorationColor = secondaryTextColor(alpha)
+            } else if let match = bulletRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let prefixLength = match.range.length
+                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                contentRange = NSRange(
+                    location: visibleRange.location + prefixLength,
+                    length: max(visibleRange.length - prefixLength, 0)
+                )
+                paragraphStyle.firstLineHeadIndent = 24
+                paragraphStyle.headIndent = 24
+                decorationKind = "marker"
+                decorationLabel = "•"
+                decorationColor = secondaryTextColor(alpha)
+            } else if let match = quoteRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let prefixLength = match.range.length
+                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                contentRange = NSRange(
+                    location: visibleRange.location + prefixLength,
+                    length: max(visibleRange.length - prefixLength, 0)
+                )
+                paragraphStyle.firstLineHeadIndent = 20
+                paragraphStyle.headIndent = 20
+                decorationKind = "quote"
+                decorationColor = secondaryTextColor(alpha)
+                contentAttributes[.font] = italicFont(from: renderedFont())
+                contentAttributes[.foregroundColor] = secondaryTextColor(alpha)
+            }
+
+            storage.addAttributes([.paragraphStyle: paragraphStyle], range: paragraphRange)
+            if contentRange.length > 0 {
+                storage.addAttributes(contentAttributes, range: contentRange)
+                applyRenderedInlineStyling(
+                    in: paragraphText,
+                    visibleRange: visibleRange,
+                    contentRange: contentRange,
+                    storage: storage,
+                    alpha: alpha
+                )
+            }
+            for range in hiddenPrefixRanges where range.length > 0 {
+                storage.addAttributes(hiddenMarkerAttributes(), range: range)
+            }
+            if let decorationKind, let decorationColor {
+                var attributes: [NSAttributedString.Key: Any] = [
+                    .mdeDecorationKind: decorationKind,
+                    .mdeDecorationColor: decorationColor
+                ]
+                if let decorationLabel {
+                    attributes[.mdeDecorationLabel] = decorationLabel
                 }
-
-                // Unordered list
-                if (/^[\\-\\*\\+]\\s+/.test(line)) {
-                    html += '<ul>\\n';
-                    while (i < lines.length && /^[\\-\\*\\+]\\s+/.test(lines[i])) {
-                        const text = lines[i].replace(/^[\\-\\*\\+]\\s+/, '');
-                        html += `<li>${parseInline(text)}</li>\\n`;
-                        i++;
-                    }
-                    html += '</ul>\\n';
-                    continue;
-                }
-
-                // Ordered list
-                if (/^\\d+\\.\\s+/.test(line)) {
-                    html += '<ol>\\n';
-                    while (i < lines.length && /^\\d+\\.\\s+/.test(lines[i])) {
-                        const text = lines[i].replace(/^\\d+\\.\\s+/, '');
-                        html += `<li>${parseInline(text)}</li>\\n`;
-                        i++;
-                    }
-                    html += '</ol>\\n';
-                    continue;
-                }
-
-                // Empty line — use a single line break div for spacing
-                if (line.trim() === '') {
-                    html += '<p><br></p>\\n';
-                    i++;
-                    continue;
-                }
-
-                // Paragraph
-                html += `<p>${parseInline(line)}</p>\\n`;
-                i++;
-            }
-
-            return html;
-        }
-
-        function parseInline(text) {
-            // Images
-            text = text.replace(/!\\[([^\\]]*)\\]\\(([^)]+)\\)/g, '<img src="$2" alt="$1">');
-            // Links
-            text = text.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, '<a href="$2">$1</a>');
-            // Bold + Italic
-            text = text.replace(/\\*\\*\\*(.+?)\\*\\*\\*/g, '<strong><em>$1</em></strong>');
-            // Bold
-            text = text.replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>');
-            text = text.replace(/__(.+?)__/g, '<strong>$1</strong>');
-            // Italic
-            text = text.replace(/(?<!\\*)\\*([^*]+?)\\*(?!\\*)/g, '<em>$1</em>');
-            text = text.replace(/(?<!_)_([^_]+?)_(?!_)/g, '<em>$1</em>');
-            // Strikethrough
-            text = text.replace(/~~(.+?)~~/g, '<del>$1</del>');
-            // Inline code
-            text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
-            return text;
-        }
-
-        function renderTable(lines, startIdx) {
-            let html = '<table>\\n<thead><tr>\\n';
-            const headers = lines[startIdx].split('|').filter(c => c.trim() !== '');
-            headers.forEach(h => { html += `<th>${parseInline(h.trim())}</th>\\n`; });
-            html += '</tr></thead>\\n<tbody>\\n';
-
-            let i = startIdx + 2; // skip header + separator
-            while (i < lines.length && lines[i].includes('|') && lines[i].trim().startsWith('|')) {
-                const cells = lines[i].split('|').filter(c => c.trim() !== '');
-                html += '<tr>\\n';
-                cells.forEach(c => { html += `<td>${parseInline(c.trim())}</td>\\n`; });
-                html += '</tr>\\n';
-                i++;
-            }
-            html += '</tbody></table>\\n';
-            return html;
-        }
-
-        function escapeHtml(text) {
-            return text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-        }
-
-        // ===== HTML to Markdown converter =====
-        function htmlToMarkdown(el) {
-            let md = '';
-            const children = el.childNodes;
-
-            for (let node of children) {
-                if (node.nodeType === 3) { // text
-                    md += node.textContent;
-                    continue;
-                }
-                if (node.nodeType !== 1) continue;
-
-                const tag = node.tagName.toLowerCase();
-
-                switch (tag) {
-                    case 'h1': md += '# ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'h2': md += '## ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'h3': md += '### ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'h4': md += '#### ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'h5': md += '##### ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'h6': md += '###### ' + getInlineMd(node) + '\\n\\n'; break;
-                    case 'p':
-                        const text = getInlineMd(node);
-                        md += text + '\\n\\n';
-                        break;
-                    case 'blockquote':
-                        const bqMd = htmlToMarkdown(node).trim().split('\\n').map(l => '> ' + l).join('\\n');
-                        md += bqMd + '\\n\\n';
-                        break;
-                    case 'ul':
-                        const isTask = node.classList.contains('task-list');
-                        for (let li of node.children) {
-                            if (isTask) {
-                                const cb = li.querySelector('input[type="checkbox"]');
-                                const checked = cb ? cb.checked : false;
-                                const liText = getInlineMd(li).replace(/^\\s*/, '');
-                                md += `- [${checked ? 'x' : ' '}] ${liText}\\n`;
-                            } else {
-                                md += '- ' + getInlineMd(li) + '\\n';
-                            }
-                        }
-                        md += '\\n';
-                        break;
-                    case 'ol':
-                        let num = 1;
-                        for (let li of node.children) {
-                            md += `${num}. ` + getInlineMd(li) + '\\n';
-                            num++;
-                        }
-                        md += '\\n';
-                        break;
-                    case 'pre':
-                        const codeEl = node.querySelector('code');
-                        const lang = codeEl ? (codeEl.className.replace('language-', '') || '') : '';
-                        const code = codeEl ? codeEl.textContent : node.textContent;
-                        md += '```' + lang + '\\n' + code + '\\n```\\n\\n';
-                        break;
-                    case 'hr':
-                        md += '---\\n\\n';
-                        break;
-                    case 'table':
-                        md += tableToMarkdown(node) + '\\n';
-                        break;
-                    case 'br':
-                        md += '\\n';
-                        break;
-                    case 'div':
-                        md += htmlToMarkdown(node) + '\\n';
-                        break;
-                    default:
-                        md += getInlineMd(node);
-                }
-            }
-            return md;
-        }
-
-        function getInlineMd(el) {
-            let result = '';
-            for (let node of el.childNodes) {
-                if (node.nodeType === 3) {
-                    result += node.textContent;
-                    continue;
-                }
-                if (node.nodeType !== 1) continue;
-                const tag = node.tagName.toLowerCase();
-                const inner = getInlineMd(node);
-
-                switch (tag) {
-                    case 'strong': case 'b': result += `**${inner}**`; break;
-                    case 'em': case 'i': result += `_${inner}_`; break;
-                    case 'del': case 's': result += `~~${inner}~~`; break;
-                    case 'code': result += '`' + node.textContent + '`'; break;
-                    case 'a': result += `[${inner}](${node.getAttribute('href') || ''})`; break;
-                    case 'img': result += `![${node.alt || ''}](${node.getAttribute('src') || ''})`; break;
-                    case 'br': result += '\\n'; break;
-                    case 'input':
-                        // Skip checkboxes (handled by parent)
-                        break;
-                    default: result += inner;
-                }
-            }
-            return result;
-        }
-
-        function tableToMarkdown(table) {
-            let md = '';
-            const thead = table.querySelector('thead');
-            const tbody = table.querySelector('tbody');
-
-            if (thead) {
-                const ths = thead.querySelectorAll('th');
-                const headers = Array.from(ths).map(th => getInlineMd(th));
-                md += '| ' + headers.join(' | ') + ' |\\n';
-                md += '| ' + headers.map(() => '---').join(' | ') + ' |\\n';
-            }
-
-            if (tbody) {
-                const rows = tbody.querySelectorAll('tr');
-                for (let row of rows) {
-                    const cells = row.querySelectorAll('td');
-                    const cellTexts = Array.from(cells).map(td => getInlineMd(td));
-                    md += '| ' + cellTexts.join(' | ') + ' |\\n';
-                }
-            }
-            return md;
-        }
-
-        // ===== Editor Logic =====
-        const editor = document.getElementById('editor');
-        const focusSelector = 'p, h1, h2, h3, h4, h5, h6, blockquote, pre, ul, ol, table';
-        let debounceTimer = null;
-        let isSettingContent = false;
-        let focusModeEnabled = false;
-        const findState = { query: '', caseSensitive: false };
-
-        function clearFocusClasses() {
-            editor.querySelectorAll('.focus-dim, .focus-active').forEach(node => {
-                node.classList.remove('focus-dim', 'focus-active');
-            });
-        }
-
-        function closestFocusBlock(node) {
-            while (node && node !== editor) {
-                if (node.nodeType === 1 && node.matches(focusSelector)) return node;
-                node = node.parentNode;
-            }
-            return null;
-        }
-
-        function updateFocusMode() {
-            clearFocusClasses();
-            if (!focusModeEnabled) return;
-
-            const blocks = Array.from(editor.querySelectorAll(focusSelector));
-            if (!blocks.length) return;
-
-            const sel = window.getSelection();
-            let activeBlock = sel && sel.rangeCount ? closestFocusBlock(sel.anchorNode) : null;
-            if (!activeBlock) activeBlock = blocks[0];
-
-            blocks.forEach(block => {
-                block.classList.add(block === activeBlock ? 'focus-active' : 'focus-dim');
-            });
-        }
-
-        function setMarkdown(md) {
-            isSettingContent = true;
-            const sel = saveSelection();
-            editor.innerHTML = parseMarkdown(md);
-            restoreSelection(sel);
-            updateFocusMode();
-            setTimeout(() => { isSettingContent = false; }, 50);
-        }
-
-        function setTheme(isDark) {
-            const cls = isDark ? 'dark' : '';
-            document.documentElement.className = cls;
-            document.body.className = cls;
-            document.body.classList.toggle('focus-mode', focusModeEnabled);
-        }
-
-        function setFocusMode(enabled) {
-            focusModeEnabled = enabled;
-            document.body.classList.toggle('focus-mode', enabled);
-            updateFocusMode();
-        }
-
-        function getMarkdown() {
-            return htmlToMarkdown(editor).replace(/\\n{3,}/g, '\\n\\n').trim();
-        }
-
-        // Formatting
-        function applyFormat(type) {
-            const sel = window.getSelection();
-            if (!sel.rangeCount) return;
-
-            switch (type) {
-                case 'bold': document.execCommand('bold'); break;
-                case 'italic': document.execCommand('italic'); break;
-                case 'strikethrough': document.execCommand('strikeThrough'); break;
-                case 'h1': wrapBlock('h1'); break;
-                case 'h2': wrapBlock('h2'); break;
-                case 'h3': wrapBlock('h3'); break;
-                case 'code':
-                    const range = sel.getRangeAt(0);
-                    const code = document.createElement('code');
-                    range.surroundContents(code);
-                    break;
-                case 'codeblock':
-                    insertAtCursor('<pre><code>code here</code></pre>');
-                    break;
-                case 'ul': document.execCommand('insertUnorderedList'); break;
-                case 'ol': document.execCommand('insertOrderedList'); break;
-                case 'tasklist':
-                    insertAtCursor('<ul class="task-list"><li><input type="checkbox" onclick="toggleCheckbox(this)"> task</li></ul>');
-                    break;
-                case 'link':
-                    const url = 'url';
-                    document.execCommand('createLink', false, url);
-                    break;
-                case 'image':
-                    insertAtCursor('<img src="url" alt="image">');
-                    break;
-                case 'blockquote':
-                    wrapBlock('blockquote');
-                    break;
-                case 'hr':
-                    insertAtCursor('<hr>');
-                    break;
-                case 'table':
-                    insertAtCursor('<table><thead><tr><th>Header 1</th><th>Header 2</th></tr></thead><tbody><tr><td>Cell 1</td><td>Cell 2</td></tr></tbody></table>');
-                    break;
-            }
-            notifyChange();
-        }
-
-        function wrapBlock(tag) {
-            const sel = window.getSelection();
-            if (!sel.rangeCount) return;
-            const range = sel.getRangeAt(0);
-            let block = range.startContainer;
-            while (block && block !== editor && block.parentNode !== editor) {
-                block = block.parentNode;
-            }
-            if (block && block !== editor) {
-                const newEl = document.createElement(tag);
-                newEl.innerHTML = block.innerHTML || block.textContent;
-                block.replaceWith(newEl);
-                // Place cursor in new element
-                const newRange = document.createRange();
-                newRange.selectNodeContents(newEl);
-                newRange.collapse(false);
-                sel.removeAllRanges();
-                sel.addRange(newRange);
+                storage.addAttributes(attributes, range: paragraphRange)
             }
         }
 
-        function insertAtCursor(html) {
-            const sel = window.getSelection();
-            if (!sel.rangeCount) return;
-            const range = sel.getRangeAt(0);
-            range.deleteContents();
-            const temp = document.createElement('div');
-            temp.innerHTML = html;
-            const frag = document.createDocumentFragment();
-            let lastNode;
-            while (temp.firstChild) {
-                lastNode = frag.appendChild(temp.firstChild);
-            }
-            range.insertNode(frag);
-            if (lastNode) {
-                const newRange = document.createRange();
-                newRange.setStartAfter(lastNode);
-                newRange.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(newRange);
-            }
-        }
+        private func applyRenderedInlineStyling(
+            in paragraphText: String,
+            visibleRange: NSRange,
+            contentRange: NSRange,
+            storage: NSTextStorage,
+            alpha: CGFloat
+        ) {
+            let contentLocalRange = NSRange(
+                location: contentRange.location - visibleRange.location,
+                length: contentRange.length
+            )
+            guard contentLocalRange.length > 0 else { return }
 
-        function toggleCheckbox(cb) {
-            setTimeout(notifyChange, 10);
-        }
+            var protectedRanges: [NSRange] = []
 
-        // Selection save/restore
-        function saveSelection() {
-            const sel = window.getSelection();
-            if (!sel.rangeCount) return null;
-            const range = sel.getRangeAt(0);
-            return { startOffset: getTextOffset(editor, range.startContainer, range.startOffset) };
-        }
-
-        function restoreSelection(saved) {
-            if (!saved) return;
-            try {
-                const pos = getNodeAtOffset(editor, saved.startOffset);
-                if (pos) {
-                    const range = document.createRange();
-                    range.setStart(pos.node, pos.offset);
-                    range.collapse(true);
-                    const sel = window.getSelection();
-                    sel.removeAllRanges();
-                    sel.addRange(range);
-                }
-            } catch(e) {}
-        }
-
-        function getTextOffset(root, node, offset) {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            let total = 0;
-            let current;
-            while (current = walker.nextNode()) {
-                if (current === node) return total + offset;
-                total += current.textContent.length;
-            }
-            return total + offset;
-        }
-
-        function getNodeAtOffset(root, targetOffset) {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            let total = 0;
-            let current;
-            while (current = walker.nextNode()) {
-                if (total + current.textContent.length >= targetOffset) {
-                    return { node: current, offset: targetOffset - total };
-                }
-                total += current.textContent.length;
-            }
-            return null;
-        }
-
-        function clearFindHighlights() {
-            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
-            for (const match of matches) {
-                match.replaceWith(document.createTextNode(match.textContent || ''));
-            }
-            editor.normalize();
-        }
-
-        function updateFindHighlights(isPresented, query, caseSensitive) {
-            findState.query = query || '';
-            findState.caseSensitive = !!caseSensitive;
-            clearFindHighlights();
-
-            if (!isPresented || !query) {
-                return { count: 0, current: 0 };
+            applyMatches(regex: codeRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let inner = match.range(at: 1)
+                let opening = NSRange(location: match.range.location, length: 1)
+                let closing = NSRange(location: inner.upperBound, length: 1)
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(codeAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
             }
 
-            const specialCharacters = new Set(['.', '*', '+', '?', '^', '$', '{', '}', '(', ')', '|', '[', ']', '\\']);
-            const pattern = Array.from(query).map(character => specialCharacters.has(character) ? '\\\\' + character : character).join('');
-            const flags = caseSensitive ? 'g' : 'gi';
-            const regex = new RegExp(pattern, flags);
-            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
-                acceptNode(node) {
-                    if (!node.textContent || !node.textContent.trim()) return NodeFilter.FILTER_REJECT;
-                    if (node.parentElement && node.parentElement.closest('mark.mde-find-match')) return NodeFilter.FILTER_REJECT;
-                    return NodeFilter.FILTER_ACCEPT;
-                }
-            });
-
-            const nodes = [];
-            let current;
-            while (current = walker.nextNode()) {
-                nodes.push(current);
+            applyMatches(regex: linkRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let textRange = match.range(at: 1)
+                let opening = NSRange(location: match.range.location, length: 1)
+                let trailing = NSRange(location: textRange.upperBound, length: match.range.upperBound - textRange.upperBound)
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(trailing, offsetBy: visibleRange.location))
+                storage.addAttributes(linkAttributes(alpha: alpha), range: globalRange(textRange, offsetBy: visibleRange.location))
             }
 
-            for (const node of nodes) {
-                const nodeText = node.textContent;
-                regex.lastIndex = 0;
-                let match;
-                let lastIndex = 0;
-                let didMatch = false;
-                const fragment = document.createDocumentFragment();
-
-                while ((match = regex.exec(nodeText)) !== null) {
-                    didMatch = true;
-                    const before = nodeText.slice(lastIndex, match.index);
-                    if (before) fragment.appendChild(document.createTextNode(before));
-
-                    const marker = document.createElement('mark');
-                    marker.className = 'mde-find-match';
-                    marker.textContent = match[0];
-                    fragment.appendChild(marker);
-
-                    lastIndex = match.index + match[0].length;
-                    if (match[0].length === 0) break;
-                }
-
-                if (!didMatch) continue;
-
-                const after = nodeText.slice(lastIndex);
-                if (after) fragment.appendChild(document.createTextNode(after));
-                node.parentNode.replaceChild(fragment, node);
+            applyMatches(regex: strikeRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let inner = match.range(at: 1)
+                let opening = NSRange(location: match.range.location, length: 2)
+                let closing = NSRange(location: inner.upperBound, length: 2)
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(strikeAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
             }
 
-            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
-            if (!matches.length) {
-                return { count: 0, current: 0 };
+            applyMatches(regex: boldRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+                let opening = NSRange(location: match.range.location, length: 2)
+                let closing = NSRange(location: inner.upperBound, length: 2)
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(boldAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
             }
 
-            matches[0].classList.add('current');
-            matches[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
-            return { count: matches.length, current: 1 };
+            applyMatches(regex: italicRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+                let opening = NSRange(location: match.range.location, length: 1)
+                let closing = NSRange(location: inner.upperBound, length: 1)
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(italicAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
+            }
         }
 
-        function moveFindMatch(step) {
-            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
-            if (!matches.length) {
-                return { count: 0, current: 0 };
+        private func applyRawSyntaxTint(in paragraphText: String, visibleRange: NSRange, storage: NSTextStorage, alpha: CGFloat) {
+            let syntaxColor = secondarySyntaxColor(alpha)
+            var markerRanges: [NSRange] = []
+
+            if let heading = headingRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: 0, length: min(heading.range(at: 1).length + 1, visibleRange.length)))
+            }
+            if let task = taskRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: 0, length: min(task.range.length, visibleRange.length)))
+            } else if let numbered = numberedRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: 0, length: min(numbered.range.length, visibleRange.length)))
+            } else if let bullet = bulletRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: 0, length: min(bullet.range.length, visibleRange.length)))
+            } else if let quote = quoteRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: 0, length: min(quote.range.length, visibleRange.length)))
+            } else if hrRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
+                markerRanges.append(NSRange(location: 0, length: visibleRange.length))
             }
 
-            let index = matches.findIndex(match => match.classList.contains('current'));
-            if (index < 0) index = 0;
-            matches[index].classList.remove('current');
-            index = (index + step + matches.length) % matches.length;
-            matches[index].classList.add('current');
-            matches[index].scrollIntoView({ block: 'center', behavior: 'smooth' });
-            return { count: matches.length, current: index + 1 };
-        }
-
-        function findNextMatch() {
-            return moveFindMatch(1);
-        }
-
-        function findPreviousMatch() {
-            return moveFindMatch(-1);
-        }
-
-        function replaceCurrentMatch(replacement) {
-            const current = editor.querySelector('mark.mde-find-match.current');
-            if (!current) {
-                return { count: 0, current: 0 };
+            for match in codeRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                markerRanges.append(NSRange(location: match.range.location, length: 1))
+                markerRanges.append(NSRange(location: match.range.upperBound - 1, length: 1))
+            }
+            for match in linkRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let textRange = match.range(at: 1)
+                markerRanges.append(NSRange(location: match.range.location, length: 1))
+                markerRanges.append(NSRange(location: textRange.upperBound, length: match.range.upperBound - textRange.upperBound))
+            }
+            for match in strikeRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let inner = match.range(at: 1)
+                markerRanges.append(NSRange(location: match.range.location, length: 2))
+                markerRanges.append(NSRange(location: inner.upperBound, length: 2))
+            }
+            for match in boldRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+                markerRanges.append(NSRange(location: match.range.location, length: 2))
+                markerRanges.append(NSRange(location: inner.upperBound, length: 2))
+            }
+            for match in italicRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
+                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+                markerRanges.append(NSRange(location: match.range.location, length: 1))
+                markerRanges.append(NSRange(location: inner.upperBound, length: 1))
             }
 
-            current.replaceWith(document.createTextNode(replacement));
-            editor.normalize();
-            notifyChange();
-            return updateFindHighlights(true, findState.query, findState.caseSensitive);
-        }
-
-        function replaceAllMatches(replacement) {
-            const matches = Array.from(editor.querySelectorAll('mark.mde-find-match'));
-            for (const match of matches) {
-                match.replaceWith(document.createTextNode(replacement));
+            for markerRange in markerRanges where markerRange.length > 0 {
+                storage.addAttributes(
+                    [.foregroundColor: syntaxColor],
+                    range: globalRange(markerRange, offsetBy: visibleRange.location)
+                )
             }
-            editor.normalize();
-            notifyChange();
-            return updateFindHighlights(true, findState.query, findState.caseSensitive);
         }
 
-        // Change notification
-        function notifyChange() {
-            if (isSettingContent) return;
-            clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-                updateFocusMode();
-                const md = getMarkdown();
-                window.webkit.messageHandlers.contentChanged.postMessage(md);
-            }, 300);
-        }
-
-        editor.addEventListener('input', notifyChange);
-        editor.addEventListener('keyup', updateFocusMode);
-        editor.addEventListener('mouseup', updateFocusMode);
-        editor.addEventListener('focus', updateFocusMode);
-        document.addEventListener('selectionchange', () => {
-            const sel = window.getSelection();
-            if (sel && editor.contains(sel.anchorNode)) {
-                updateFocusMode();
+        private func applyMatches(
+            regex: NSRegularExpression,
+            in text: String,
+            searchRange: NSRange,
+            ignoring protectedRanges: inout [NSRange],
+            handler: (NSTextCheckingResult) -> Void
+        ) {
+            for match in regex.matches(in: text, options: [], range: searchRange) {
+                guard !protectedRanges.contains(where: { $0.intersects(match.range) }) else { continue }
+                protectedRanges.append(match.range)
+                handler(match)
             }
-        });
-        editor.addEventListener('paste', function(e) {
-            e.preventDefault();
-            const text = e.clipboardData.getData('text/plain');
-            document.execCommand('insertText', false, text);
-        });
+        }
 
-        // Context menu support (right-click formatting)
-        editor.addEventListener('contextmenu', function(e) {
-            // Let native context menu handle it, formatting via Swift menu
-        });
+        private func trimmedVisibleRange(for paragraphRange: NSRange, in nsText: NSString) -> NSRange {
+            guard paragraphRange.length > 0 else { return paragraphRange }
+            let paragraph = nsText.substring(with: paragraphRange)
+            var trimLength = 0
+            if paragraph.hasSuffix("\n") {
+                trimLength += 1
+            }
+            if paragraph.hasSuffix("\r\n") {
+                trimLength = 2
+            }
+            return NSRange(location: paragraphRange.location, length: max(paragraphRange.length - trimLength, 0))
+        }
 
-        // Notify Swift that editor is ready
-        window.webkit.messageHandlers.ready.postMessage('ok');
-        </script>
-        </body>
-        </html>
-        """
+        private func globalRange(_ local: NSRange, offsetBy offset: Int) -> NSRange {
+            NSRange(location: offset + local.location, length: local.length)
+        }
+
+        private func activeLineRange(in textView: NSTextView) -> NSRange {
+            let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return NSRange(location: 0, length: 0) }
+            var location = min(textView.selectedRange().location, nsText.length)
+            if location == nsText.length, location > 0 {
+                location -= 1
+            }
+            return nsText.lineRange(for: NSRange(location: location, length: 0))
+        }
+
+        private func activeParagraphRange(in textView: NSTextView) -> NSRange {
+            let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return NSRange(location: 0, length: 0) }
+            var location = min(textView.selectedRange().location, nsText.length)
+            if location == nsText.length, location > 0 {
+                location -= 1
+            }
+            return nsText.paragraphRange(for: NSRange(location: location, length: 0))
+        }
+
+        func clampedSelectionRanges(for ranges: [NSValue], in text: String) -> [NSValue] {
+            let maxLength = (text as NSString).length
+            return ranges.map { value in
+                let range = value.rangeValue
+                let safeLocation = min(range.location, maxLength)
+                let safeLength = min(range.length, max(0, maxLength - safeLocation))
+                return NSValue(range: NSRange(location: safeLocation, length: safeLength))
+            }
+        }
+
+        private func baseParagraphStyle() -> NSMutableParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = parent.theme.editorLineSpacing
+            return style
+        }
+
+        private func rawFont() -> NSFont {
+            let size = parent.theme.editorFontSize * parent.zoomLevel
+            return NSFont(name: parent.theme.editorFontName, size: size)
+                ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+
+        private func renderedFont() -> NSFont {
+            let size = parent.theme.previewFontSize * parent.zoomLevel
+            return NSFont(name: parent.theme.previewFontName, size: size)
+                ?? NSFont.systemFont(ofSize: size)
+        }
+
+        private func codeFont() -> NSFont {
+            let size = parent.theme.previewCodeFontSize * parent.zoomLevel
+            return NSFont(name: parent.theme.previewCodeFontName, size: size)
+                ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+
+        private func boldFont(from font: NSFont) -> NSFont {
+            NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        }
+
+        private func italicFont(from font: NSFont) -> NSFont {
+            NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        }
+
+        private func editorTextColor(_ alpha: CGFloat) -> NSColor {
+            let resolved: NSColor
+            if parent.theme.editorForeground.red == -2 || parent.theme.editorForeground.red == -1 {
+                // Use explicit color based on dark/light to avoid dynamic color context issues
+                resolved = parent.isDark
+                    ? NSColor(calibratedWhite: 0.9, alpha: 1)
+                    : NSColor(calibratedWhite: 0.1, alpha: 1)
+            } else {
+                resolved = parent.theme.editorForeground.resolvedNSColor(default: .textColor)
+            }
+            return resolved.multipliedAlpha(alpha)
+        }
+
+        private func secondaryTextColor(_ alpha: CGFloat) -> NSColor {
+            (editorTextColor(alpha).blended(withFraction: 0.32, of: .secondaryLabelColor) ?? .secondaryLabelColor)
+                .multipliedAlpha(alpha)
+        }
+
+        private func secondarySyntaxColor(_ alpha: CGFloat) -> NSColor {
+            .secondaryLabelColor.multipliedAlpha(alpha)
+        }
+
+        private func ruleColor(_ alpha: CGFloat) -> NSColor {
+            .separatorColor.multipliedAlpha(alpha)
+        }
+
+        private func codeBackgroundColor(_ alpha: CGFloat) -> NSColor {
+            parent.isDark
+                ? NSColor.white.withAlphaComponent(0.08 * alpha)
+                : NSColor.black.withAlphaComponent(0.06 * alpha)
+        }
+
+        private func linkColor(_ alpha: CGFloat) -> NSColor {
+            NSColor.mdeHex(parent.theme.accentColorHex).multipliedAlpha(alpha)
+        }
+
+        private func rawBaseAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: rawFont(),
+                .foregroundColor: editorTextColor(alpha),
+                .paragraphStyle: baseParagraphStyle()
+            ]
+        }
+
+        private func renderedBaseAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: renderedFont(),
+                .foregroundColor: editorTextColor(alpha),
+                .paragraphStyle: baseParagraphStyle()
+            ]
+        }
+
+        private func renderedTextAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: renderedFont(),
+                .foregroundColor: editorTextColor(alpha)
+            ]
+        }
+
+        private func headingAttributes(level: Int, alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            let baseSize = parent.theme.previewFontSize * parent.zoomLevel
+            let multiplier: CGFloat
+            switch level {
+            case 1: multiplier = 1.8
+            case 2: multiplier = 1.5
+            case 3: multiplier = 1.28
+            case 4: multiplier = 1.12
+            default: multiplier = 1.0
+            }
+            return [
+                .font: NSFont.systemFont(ofSize: baseSize * multiplier, weight: .bold),
+                .foregroundColor: editorTextColor(alpha)
+            ]
+        }
+
+        private func boldAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: boldFont(from: renderedFont()),
+                .foregroundColor: editorTextColor(alpha)
+            ]
+        }
+
+        private func italicAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: italicFont(from: renderedFont()),
+                .foregroundColor: editorTextColor(alpha)
+            ]
+        }
+
+        private func strikeAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: renderedFont(),
+                .foregroundColor: editorTextColor(alpha),
+                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                .strikethroughColor: editorTextColor(alpha)
+            ]
+        }
+
+        private func codeAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: codeFont(),
+                .foregroundColor: editorTextColor(alpha),
+                .backgroundColor: codeBackgroundColor(alpha)
+            ]
+        }
+
+        private func linkAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: renderedFont(),
+                .foregroundColor: linkColor(alpha),
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]
+        }
+
+        private func hiddenMarkerAttributes() -> [NSAttributedString.Key: Any] {
+            [
+                .font: NSFont.systemFont(ofSize: 0.1),
+                .foregroundColor: NSColor.clear
+            ]
+        }
     }
 }
