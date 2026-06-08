@@ -1618,6 +1618,13 @@ struct MarkdownRenderedPreview: NSViewRepresentable {
     private func processInline(_ text: String) -> String {
         var result = escapeHTML(text)
 
+        // Support <br> and <br /> (case-insensitive)
+        result = result.replacingOccurrences(
+            of: #"&lt;br\s*/?&gt;"#,
+            with: "<br>",
+            options: [.regularExpression, .caseInsensitive]
+        )
+
         // Images ![]()
         result = result.replacingOccurrences(
             of: #"!\[([^\]]*)\]\(([^)]+)\)"#,

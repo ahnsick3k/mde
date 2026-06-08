@@ -264,6 +264,10 @@ enum ExportService {
 
         function applyInlineFormatting(text) {
             let html = escapeHtml(text);
+            
+            // Support <br> and <br /> (case-insensitive)
+            html = html.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+
             html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
             html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
             html = html.replace(/__([^_]+)__/g, '<strong>$1</strong>');
