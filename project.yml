@@ -24,3 +24,27 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  mdeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - mdeTests
+    dependencies:
+      - target: mde
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahnsick.mdeTests
+        GENERATE_INFOPLIST_FILE: "YES"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MDE.app/Contents/MacOS/MDE"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  mde:
+    build:
+      targets:
+        mde: all
+    run: {}
+    test:
+      targets:
+        - mdeTests

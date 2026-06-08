@@ -14,6 +14,8 @@
 		3D3D7AF4C9AD660CAC0CDE3C /* QuickOpenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F327C1965707A5A27AA1E704 /* QuickOpenView.swift */; };
 		58737896CB1C21E56F351B58 /* OutlineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46E6FB89C94C4CC583C4895C /* OutlineView.swift */; };
 		5EA7FC57EFE515AE209A2925 /* FileItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92B13BDA05BC0282797E2966 /* FileItem.swift */; };
+		62070608DBFBA6620FCC6F86 /* AppStateZoomTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0242E8787EED763324E4301D /* AppStateZoomTests.swift */; };
+		75B939F7A407A003E9699598 /* FileItemTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6D162AE0789A89A045B44B9 /* FileItemTests.swift */; };
 		8B156B1156FD826298E29B2F /* LiveEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E028B2590D3078EA240BAF2 /* LiveEditorView.swift */; };
 		8CA46694AD0AA9A8E33D2434 /* WYSIWYGEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */; };
 		9B144E648D7A813C51E5E87B /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCBCB50F48D84F8299B85831 /* SidebarView.swift */; };
@@ -25,7 +27,18 @@
 		FAB9DEA31BFF0DE02B23F6C4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D5BA5ACC82E1B2CDADCFC836 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		12F3D604A52E533A6BA64F20 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 62415B573A12DB14AC2A0F54 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F7D1E877F3DB09F9D0C83F11;
+			remoteInfo = mde;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
+		0242E8787EED763324E4301D /* AppStateZoomTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStateZoomTests.swift; sourceTree = "<group>"; };
 		0AE8172A815058283598A24E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		281CDAD335C1EEA96173F3A4 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		37B37C9B6C672BB25571F917 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -40,7 +53,9 @@
 		BE96224EF63DACA10AC861CF /* WYSIWYGEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WYSIWYGEditor.swift; sourceTree = "<group>"; };
 		CBE8C05DC042B4492628C885 /* SearchPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchPanelView.swift; sourceTree = "<group>"; };
 		D5BA5ACC82E1B2CDADCFC836 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		DEDFA11CDB150B172E0C91F9 /* mdeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = mdeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E557DE4130C1F0DAD258D94A /* mde.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = mde.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E6D162AE0789A89A045B44B9 /* FileItemTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileItemTests.swift; sourceTree = "<group>"; };
 		F327C1965707A5A27AA1E704 /* QuickOpenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenView.swift; sourceTree = "<group>"; };
 		F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = mdeApp.swift; sourceTree = "<group>"; };
 		FCBCB50F48D84F8299B85831 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
@@ -64,11 +79,13 @@
 			path = Views;
 			sourceTree = "<group>";
 		};
-		181D459664CF97646D3487BD /* Services */ = {
+		2705E82364F39C303E589A84 /* mdeTests */ = {
 			isa = PBXGroup;
 			children = (
+				0242E8787EED763324E4301D /* AppStateZoomTests.swift */,
+				E6D162AE0789A89A045B44B9 /* FileItemTests.swift */,
 			);
-			path = Services;
+			path = mdeTests;
 			sourceTree = "<group>";
 		};
 		3F9533BAFFC571F5ED440539 /* Models */ = {
@@ -85,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				E557DE4130C1F0DAD258D94A /* mde.app */,
+				DEDFA11CDB150B172E0C91F9 /* mdeTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -97,7 +115,6 @@
 				F7EBD0EC3557DEE174C691A2 /* mdeApp.swift */,
 				3F9533BAFFC571F5ED440539 /* Models */,
 				C094A90EAD60CA4B9229D3A0 /* Resources */,
-				181D459664CF97646D3487BD /* Services */,
 				0B99CCE189BAC2BB06515615 /* Views */,
 			);
 			path = mde;
@@ -107,6 +124,7 @@
 			isa = PBXGroup;
 			children = (
 				77B066F81814397C4843E313 /* mde */,
+				2705E82364F39C303E589A84 /* mdeTests */,
 				58D56F4F3742A6AE61CA3135 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -122,6 +140,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		C3476EB08AC0C9B160C62F81 /* mdeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B789CB5A9A5C2D57B43CA025 /* Build configuration list for PBXNativeTarget "mdeTests" */;
+			buildPhases = (
+				91F95E15E5404E00981357CB /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FEC9705CF0611B0BD4142E7A /* PBXTargetDependency */,
+			);
+			name = mdeTests;
+			packageProductDependencies = (
+			);
+			productName = mdeTests;
+			productReference = DEDFA11CDB150B172E0C91F9 /* mdeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		F7D1E877F3DB09F9D0C83F11 /* mde */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 429CD7ED472755B1E6FEBE99 /* Build configuration list for PBXNativeTarget "mde" */;
@@ -149,6 +185,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1500;
 				TargetAttributes = {
+					C3476EB08AC0C9B160C62F81 = {
+						ProvisioningStyle = Manual;
+					};
 					F7D1E877F3DB09F9D0C83F11 = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Manual;
@@ -170,6 +209,7 @@
 			projectRoot = "";
 			targets = (
 				F7D1E877F3DB09F9D0C83F11 /* mde */,
+				C3476EB08AC0C9B160C62F81 /* mdeTests */,
 			);
 		};
 /* End PBXProject section */
@@ -208,7 +248,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		91F95E15E5404E00981357CB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				62070608DBFBA6620FCC6F86 /* AppStateZoomTests.swift in Sources */,
+				75B939F7A407A003E9699598 /* FileItemTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FEC9705CF0611B0BD4142E7A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F7D1E877F3DB09F9D0C83F11 /* mde */;
+			targetProxy = 12F3D604A52E533A6BA64F20 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		106F5A5B23628E286AA108A2 /* Release */ = {
@@ -305,6 +362,25 @@
 			};
 			name = Debug;
 		};
+		681C7D183D12FA9F071A1AFA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ahnsick.mdeTests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MDE.app/Contents/MacOS/MDE";
+			};
+			name = Debug;
+		};
 		DEE3F3F0894167CB4CB5FFE3 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -368,6 +444,25 @@
 			};
 			name = Debug;
 		};
+		FDE524EF044CED70098EEA1F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.ahnsick.mdeTests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MDE.app/Contents/MacOS/MDE";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -376,6 +471,15 @@
 			buildConfigurations = (
 				5D1EE664CEE4A9F3E0D2C891 /* Debug */,
 				470401BF40A8AF079458B7DA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B789CB5A9A5C2D57B43CA025 /* Build configuration list for PBXNativeTarget "mdeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				681C7D183D12FA9F071A1AFA /* Debug */,
+				FDE524EF044CED70098EEA1F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
