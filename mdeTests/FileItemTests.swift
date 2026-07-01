@@ -12,21 +12,21 @@ final class FileItemTests: XCTestCase {
 
     func testIconForDirectory() {
         let dir = FileItem(url: URL(fileURLWithPath: "/tmp/notes"), isDirectory: true, children: [])
-        XCTAssertEqual(dir.icon, "folder.fill")
+        XCTAssertEqual(dir.icon, .folder)
     }
 
     func testIconForMarkdownExtensions() {
-        XCTAssertEqual(file("/tmp/a.md").icon, "doc.text")
-        XCTAssertEqual(file("/tmp/a.markdown").icon, "doc.text")
-        XCTAssertEqual(file("/tmp/a.MD").icon, "doc.text")
+        XCTAssertEqual(file("/tmp/a.md").icon, .documentText)
+        XCTAssertEqual(file("/tmp/a.markdown").icon, .documentText)
+        XCTAssertEqual(file("/tmp/a.MD").icon, .documentText)
     }
 
     func testIconForPlainText() {
-        XCTAssertEqual(file("/tmp/a.txt").icon, "doc.plaintext")
+        XCTAssertEqual(file("/tmp/a.txt").icon, .document)
     }
 
     func testIconForUnknownExtension() {
-        XCTAssertEqual(file("/tmp/a.pdf").icon, "doc")
+        XCTAssertEqual(file("/tmp/a.pdf").icon, .document)
     }
 
     func testEqualityIgnoresIdentity() {

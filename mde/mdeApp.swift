@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct mdeApp: App {
@@ -38,7 +39,7 @@ struct mdeApp: App {
                 .keyboardShortcut("w", modifiers: .command)
                 
                 Button("Close Window") {
-                    NSApp.keyWindow?.close()
+                    AppDelegate.closeKeyWindowAfterSaving()
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             }
@@ -221,13 +222,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var menuObserver: Timer?
     private var patchCount = 0
     private var menuPatchStart = Date()
+    private var isTerminatingAfterSave = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        registerAsDefaultMarkdownEditorIfNeeded()
+
         // Intercept ⌘W at app level to close tab instead of window
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "w" {
                 if event.modifierFlags.contains(.shift) {
-                    NSApp.keyWindow?.close()
+                    Self.closeKeyWindowAfterSaving()
                 } else {
                     NotificationCenter.default.post(name: .mdeCloseTab, object: nil)
                 }
@@ -260,6 +264,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isTerminatingAfterSave else { return .terminateNow }
+
+        isTerminatingAfterSave = true
+        AppState.shared.saveAllEditedTabs { [weak self] success in
+            self?.isTerminatingAfterSave = false
+            sender.reply(toApplicationShouldTerminate: success)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         menuObserver?.invalidate()
         menuObserver = nil
@@ -268,6 +283,56 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        openDocumentURLs(urls)
+    }
+
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        openDocumentURLs([URL(fileURLWithPath: filename)])
+        return true
+    }
+
+    private func openDocumentURLs(_ urls: [URL]) {
+        let supportedURLs = urls.filter { MarkdownFileSupport.isEditableTextFile($0) }
+        guard !supportedURLs.isEmpty else { return }
+
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            AppState.shared.openFiles(at: supportedURLs)
+        }
+    }
+
+    private func registerAsDefaultMarkdownEditorIfNeeded() {
+        let appURL = Bundle.main.bundleURL.standardizedFileURL
+        guard appURL.path == "/Applications/MDE.app" else { return }
+        let contentTypes = markdownContentTypes()
+
+        for contentType in contentTypes {
+            if NSWorkspace.shared.urlForApplication(toOpen: contentType)?.standardizedFileURL == appURL {
+                continue
+            }
+
+            NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType) { error in
+                if let error {
+                    NSLog("mde could not register as default editor for \(contentType.identifier): \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func markdownContentTypes() -> [UTType] {
+        var contentTypes = [UTType(importedAs: "net.daringfireball.markdown")]
+
+        for ext in MarkdownFileSupport.markdownExtensions {
+            if let contentType = UTType(filenameExtension: ext) {
+                contentTypes.append(contentType)
+            }
+        }
+
+        var seen = Set<String>()
+        return contentTypes.filter { seen.insert($0.identifier).inserted }
     }
 
     @discardableResult
@@ -326,7 +391,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func closeWindowAction() {
-        NSApp.keyWindow?.close()
+        Self.closeKeyWindowAfterSaving()
+    }
+
+    static func closeKeyWindowAfterSaving() {
+        AppState.shared.saveAllEditedTabs { success in
+            guard success else { return }
+            NSApp.keyWindow?.close()
+        }
     }
 }
 

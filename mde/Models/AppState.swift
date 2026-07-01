@@ -20,12 +20,14 @@ struct OpenTab: Identifiable, Equatable, Hashable {
     var file: FileItem
     var content: String
     var isEdited: Bool
+    var encoding: String.Encoding
 
-    init(file: FileItem, content: String = "") {
+    init(file: FileItem, content: String = "", encoding: String.Encoding = .utf8) {
         self.id = UUID()
         self.file = file
         self.content = content
         self.isEdited = false
+        self.encoding = encoding
     }
 
     static func == (lhs: OpenTab, rhs: OpenTab) -> Bool {
@@ -314,21 +316,150 @@ class AppState: ObservableObject {
             .appendingPathComponent(".\(fileURL.lastPathComponent).mde-backup")
     }
 
-    private func writeContentWithBackup(_ content: String, to fileURL: URL) throws {
+    private func temporaryWriteURL(for fileURL: URL) -> URL {
+        fileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(fileURL.lastPathComponent).mde-write-\(UUID().uuidString)")
+    }
+
+    private func writeContentWithBackup(_ content: String, to fileURL: URL, encoding: String.Encoding = .utf8) throws {
         let fm = FileManager.default
         let backupFileURL = backupURL(for: fileURL)
+        let writeFileURL = temporaryWriteURL(for: fileURL)
 
         if fm.fileExists(atPath: backupFileURL.path) {
             try fm.removeItem(at: backupFileURL)
         }
 
-        try content.write(to: backupFileURL, atomically: true, encoding: .utf8)
+        if fm.fileExists(atPath: fileURL.path) {
+            try fm.copyItem(at: fileURL, to: backupFileURL)
+        }
+
+        do {
+            try content.write(to: writeFileURL, atomically: true, encoding: encoding)
+        } catch {
+            try? fm.removeItem(at: writeFileURL)
+            throw error
+        }
 
         if fm.fileExists(atPath: fileURL.path) {
-            _ = try fm.replaceItemAt(fileURL, withItemAt: backupFileURL)
+            _ = try fm.replaceItemAt(fileURL, withItemAt: writeFileURL)
         } else {
-            try fm.moveItem(at: backupFileURL, to: fileURL)
+            try fm.moveItem(at: writeFileURL, to: fileURL)
         }
+    }
+
+    private func readEditableTextFile(at fileURL: URL) throws -> (content: String, encoding: String.Encoding) {
+        if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+            return (content, .utf8)
+        }
+
+        var detectedEncoding = String.Encoding.utf8
+        let content = try String(contentsOf: fileURL, usedEncoding: &detectedEncoding)
+        return (content, detectedEncoding)
+    }
+
+    private func writeTabContent(_ tab: OpenTab) throws {
+        try writeContentWithBackup(tab.content, to: tab.file.url, encoding: tab.encoding)
+    }
+
+    @discardableResult
+    private func saveTab(_ tab: OpenTab) -> Bool {
+        do {
+            try writeTabContent(tab)
+            if let idx = openTabs.firstIndex(where: { $0.id == tab.id }) {
+                openTabs[idx].isEdited = false
+            }
+            if activeTabId == tab.id {
+                setCurrentDocumentContent(tab.content, isEdited: false)
+            }
+            return true
+        } catch {
+            showErrorAlert(title: "Save Failed", error: error)
+            return false
+        }
+    }
+
+    private func saveActiveTabContent(_ content: String, file: FileItem, activeTabIdAtSave: UUID?) -> Bool {
+        let encoding = openTabs.first(where: { $0.id == activeTabIdAtSave })?.encoding ?? .utf8
+        do {
+            try writeContentWithBackup(content, to: file.url, encoding: encoding)
+            if selectedFile?.url == file.url {
+                setCurrentDocumentContent(content, isEdited: false)
+            }
+            if let idx = openTabs.firstIndex(where: { $0.id == activeTabIdAtSave }) {
+                openTabs[idx].content = content
+                openTabs[idx].isEdited = false
+                openTabs[idx].encoding = encoding
+            }
+            return true
+        } catch {
+            showErrorAlert(title: "Save Failed", error: error)
+            return false
+        }
+    }
+
+    func saveAllEditedTabs(completion: @escaping (Bool) -> Void) {
+        syncEditorContent { [weak self] syncedContent in
+            guard let self = self else { return }
+            self.captureActiveTabState()
+            if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
+                self.openTabs[idx].content = syncedContent
+                self.openTabs[idx].isEdited = self.isEdited
+            }
+
+            for tab in self.openTabs where tab.isEdited {
+                guard self.saveTab(tab) else {
+                    completion(false)
+                    return
+                }
+            }
+            completion(true)
+        }
+    }
+
+    private func askToSaveEditedTab(_ tab: OpenTab) -> Bool {
+        guard tab.isEdited else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save changes?"
+        alert.informativeText = "Do you want to save changes to \(tab.file.name)?"
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return saveTab(tab)
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func replaceOpenTabFile(oldURL: URL, newFile: FileItem) {
+        for idx in openTabs.indices where openTabs[idx].file.url == oldURL {
+            openTabs[idx].file = newFile
+        }
+        if selectedFile?.url == oldURL {
+            selectedFile = newFile
+        }
+    }
+
+    private func openTabs(for file: FileItem) -> [OpenTab] {
+        openTabs.filter { $0.file.url == file.url }
+    }
+
+    private func readEditableTextFileOrAlert(at fileURL: URL) -> (content: String, encoding: String.Encoding)? {
+        do {
+            return try readEditableTextFile(at: fileURL)
+        } catch {
+            showErrorAlert(title: "Open Failed", error: error)
+            return nil
+        }
+    }
+
+    private func writeEmptyFile(at url: URL) throws {
+        try "".write(to: url, atomically: true, encoding: .utf8)
     }
 
     // MARK: - Workspace Folder Management
@@ -457,7 +588,11 @@ class AppState: ObservableObject {
             completion()
             return
         }
-        saveCurrentFile(completion: completion)
+        saveCurrentFile { success in
+            if success {
+                completion()
+            }
+        }
     }
 
     func openRecentFile(_ url: URL) {
@@ -466,17 +601,7 @@ class AppState: ObservableObject {
             return
         }
 
-        let directory = url.deletingLastPathComponent()
-        rootDirectory = directory
-        addWorkspaceFolder(directory)
-        refreshAllFolderTrees()
-        refreshFileTree()
-
-        if let file = findFileInFolderTrees(url: url) ?? findFileItem(url: url, in: fileTree) {
-            selectFile(file)
-        } else {
-            openInTab(FileItem(url: url, isDirectory: false, children: nil))
-        }
+        openFile(at: url)
     }
 
     func addWorkspaceFolder(_ url: URL) {
@@ -515,11 +640,13 @@ class AppState: ObservableObject {
     private func toggleExpanded(url: URL, in items: inout [FileItem]) -> Bool {
         for i in items.indices {
             if items[i].url == url {
+                if items[i].isDirectory && items[i].children == nil {
+                    items[i].children = loadDirectory(at: items[i].url)
+                }
                 items[i].isExpanded.toggle()
                 return true
             }
-            if items[i].children != nil {
-                var children = items[i].children!
+            if var children = items[i].children {
                 if toggleExpanded(url: url, in: &children) {
                     items[i].children = children
                     return true
@@ -537,6 +664,16 @@ class AppState: ObservableObject {
 
     func refreshFolderTree(for url: URL) {
         folderFileTrees[url] = loadDirectory(at: url)
+    }
+
+    private func workspaceContaining(_ fileURL: URL) -> URL? {
+        let filePath = fileURL.standardizedFileURL.path
+        return workspaceFolders
+            .map { $0.url.standardizedFileURL }
+            .first { workspaceURL in
+                let workspacePath = workspaceURL.path
+                return filePath == workspacePath || filePath.hasPrefix(workspacePath + "/")
+            }
     }
 
     // MARK: - File Operations
@@ -561,6 +698,13 @@ class AppState: ObservableObject {
         fileTree = loadDirectory(at: root)
     }
 
+    private struct DirectoryEntry {
+        let url: URL
+        let isDirectory: Bool
+        let creationDate: Date
+        let fileSize: Int
+    }
+
     private func loadDirectory(at url: URL) -> [FileItem] {
         let fm = FileManager.default
         guard let contents = try? fm.contentsOfDirectory(
@@ -569,33 +713,35 @@ class AppState: ObservableObject {
             options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        return contents
+        let entries = contents.compactMap { url -> DirectoryEntry? in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .creationDateKey, .fileSizeKey])
+            let isDirectory = values?.isDirectory ?? false
+            if !isDirectory && !MarkdownFileSupport.isEditableTextFile(url) {
+                return nil
+            }
+            return DirectoryEntry(
+                url: url,
+                isDirectory: isDirectory,
+                creationDate: values?.creationDate ?? Date.distantPast,
+                fileSize: values?.fileSize ?? 0
+            )
+        }
+
+        return entries
             .sorted { a, b in
-                let aIsDir = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                let bIsDir = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if aIsDir != bIsDir { return aIsDir }
+                if a.isDirectory != b.isDirectory { return a.isDirectory }
 
                 switch sortOrder {
                 case .name:
-                    return a.lastPathComponent.localizedCaseInsensitiveCompare(b.lastPathComponent) == .orderedAscending
+                    return a.url.lastPathComponent.localizedCaseInsensitiveCompare(b.url.lastPathComponent) == .orderedAscending
                 case .dateCreated:
-                    let aDate = (try? a.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
-                    let bDate = (try? b.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
-                    return aDate > bDate
+                    return a.creationDate > b.creationDate
                 case .size:
-                    let aSize = (try? a.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    let bSize = (try? b.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    return aSize > bSize
+                    return a.fileSize > b.fileSize
                 }
             }
-            .compactMap { url -> FileItem? in
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if !isDir {
-                    let ext = url.pathExtension.lowercased()
-                    guard ["md", "markdown", "txt"].contains(ext) else { return nil }
-                }
-                let children = isDir ? loadDirectory(at: url) : nil
-                return FileItem(url: url, isDirectory: isDir, children: children)
+            .map { entry in
+                FileItem(url: entry.url, isDirectory: entry.isDirectory, children: nil)
             }
     }
 
@@ -611,16 +757,29 @@ class AppState: ObservableObject {
     }
 
     func openFile(at url: URL) {
-        if let file = fileItem(for: url) {
+        let fileURL = url.standardizedFileURL
+        guard MarkdownFileSupport.isEditableTextFile(fileURL) else { return }
+
+        if let file = fileItem(for: fileURL) {
             selectFile(file)
             return
         }
 
-        refreshFileTree()
-        refreshAllFolderTrees()
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        let directory = fileURL.deletingLastPathComponent()
+        let existingWorkspace = workspaceContaining(fileURL)
+        if rootDirectory == nil {
+            rootDirectory = existingWorkspace ?? directory
+        }
+        if existingWorkspace == nil {
+            addWorkspaceFolder(directory)
+        }
+        openInTab(FileItem(url: fileURL, isDirectory: false, children: nil))
+    }
 
-        if let file = fileItem(for: url) {
-            selectFile(file)
+    func openFiles(at urls: [URL]) {
+        for url in urls {
+            openFile(at: url)
         }
     }
 
@@ -645,8 +804,8 @@ class AppState: ObservableObject {
             if let existingTab = self.openTabs.first(where: { $0.file.url == file.url }) {
                 self.activateTab(existingTab)
             } else {
-                let content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
-                let tab = OpenTab(file: file, content: content)
+                guard let loaded = self.readEditableTextFileOrAlert(at: file.url) else { return }
+                let tab = OpenTab(file: file, content: loaded.content, encoding: loaded.encoding)
                 self.openTabs.append(tab)
                 self.activateTab(tab)
             }
@@ -689,7 +848,7 @@ class AppState: ObservableObject {
                 switch alert.runModal() {
                 case .alertFirstButtonReturn:
                     do {
-                        try writeContentWithBackup(contentToSave, to: updatedTab.file.url)
+                        try writeContentWithBackup(contentToSave, to: updatedTab.file.url, encoding: updatedTab.encoding)
                     } catch {
                         showErrorAlert(title: "Save Failed", error: error)
                         return
@@ -701,7 +860,7 @@ class AppState: ObservableObject {
                 }
             } else {
                 do {
-                    try writeContentWithBackup(contentToSave, to: updatedTab.file.url)
+                    try writeContentWithBackup(contentToSave, to: updatedTab.file.url, encoding: updatedTab.encoding)
                 } catch {
                     showErrorAlert(title: "Save Failed", error: error)
                     return
@@ -741,29 +900,16 @@ class AppState: ObservableObject {
         }
     }
 
-    func saveCurrentFile(completion: (() -> Void)? = nil) {
+    func saveCurrentFile(completion: ((Bool) -> Void)? = nil) {
         guard let file = selectedFile, !file.isDirectory else {
-            completion?()
+            completion?(true)
             return
         }
         let fileToSave = file
         let activeTabIdAtSave = activeTabId
         syncEditorContent { [weak self, fileToSave, activeTabIdAtSave] syncedContent in
             guard let self = self else { return }
-            do {
-                try self.writeContentWithBackup(syncedContent, to: fileToSave.url)
-                if self.selectedFile?.url == fileToSave.url {
-                    self.setCurrentDocumentContent(syncedContent, isEdited: false)
-                }
-                if let idx = self.openTabs.firstIndex(where: { $0.id == activeTabIdAtSave }) {
-                    self.openTabs[idx].content = syncedContent
-                    self.openTabs[idx].isEdited = false
-                }
-                completion?()
-            } catch {
-                self.showErrorAlert(title: "Save Failed", error: error)
-                completion?()
-            }
+            completion?(self.saveActiveTabContent(syncedContent, file: fileToSave, activeTabIdAtSave: activeTabIdAtSave))
         }
     }
 
@@ -779,7 +925,7 @@ class AppState: ObservableObject {
         let url = directory.appendingPathComponent(name)
 
         do {
-            try "".write(to: url, atomically: true, encoding: .utf8)
+            try writeEmptyFile(at: url)
             refreshFileTree()
             refreshFolderTree(for: directory)
             if let newFile = findFileItem(url: url, in: fileTree) ?? findFileInFolderTrees(url: url) {
@@ -816,9 +962,9 @@ class AppState: ObservableObject {
 
     func updateTabFile(_ tab: OpenTab, newFile: FileItem) {
         if let index = openTabs.firstIndex(where: { $0.id == tab.id }) {
-            openTabs[index] = OpenTab(file: newFile, content: openTabs[index].content)
+            openTabs[index].file = newFile
             if activeTabId == tab.id {
-                selectFile(newFile)
+                selectedFile = newFile
             }
         }
     }
@@ -836,17 +982,51 @@ class AppState: ObservableObject {
     }
 
     func deleteFile(_ file: FileItem) {
-        removeRecentFile(file.url)
-        try? FileManager.default.trashItem(at: file.url, resultingItemURL: nil)
-        if let tab = openTabs.first(where: { $0.file.url == file.url }) {
-            closeTab(tab)
+        let performDelete = { [weak self] (syncedContent: String?) in
+            guard let self = self else { return }
+            if let idx = self.openTabs.firstIndex(where: { $0.file.url == file.url && $0.id == self.activeTabId }),
+               let syncedContent {
+                self.openTabs[idx].content = syncedContent
+                self.openTabs[idx].isEdited = self.isEdited
+            }
+
+            let editedTabs = self.openTabs(for: file).filter(\.isEdited)
+            if !editedTabs.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Delete edited file?"
+                alert.informativeText = "\(file.name) has unsaved changes. Delete it and discard those changes?"
+                alert.addButton(withTitle: "Delete")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
+
+            do {
+                self.removeRecentFile(file.url)
+                try FileManager.default.trashItem(at: file.url, resultingItemURL: nil)
+                self.openTabs.removeAll { $0.file.url == file.url }
+                if self.selectedFile?.url == file.url {
+                    if let lastTab = self.openTabs.last {
+                        self.activateTab(lastTab)
+                    } else {
+                        self.activeTabId = nil
+                        self.selectedFile = nil
+                        self.setCurrentDocumentContent("", isEdited: false)
+                    }
+                }
+                self.refreshFileTree()
+                self.refreshAllFolderTrees()
+            } catch {
+                self.showErrorAlert(title: "Delete Failed", error: error)
+            }
         }
+
         if selectedFile?.url == file.url {
-            selectedFile = nil
-            currentContent = ""
+            syncEditorContent { syncedContent in
+                performDelete(syncedContent)
+            }
+        } else {
+            performDelete(nil)
         }
-        refreshFileTree()
-        refreshAllFolderTrees()
     }
 
     func renameFile(_ file: FileItem) {
@@ -865,20 +1045,43 @@ class AppState: ObservableObject {
         let newName = input.stringValue.trimmingCharacters(in: .whitespaces)
         guard !newName.isEmpty, newName != file.url.lastPathComponent else { return }
 
+        renameFile(file, to: newName)
+    }
+
+    func renameFile(_ file: FileItem, to newName: String) {
         let newURL = file.url.deletingLastPathComponent().appendingPathComponent(newName)
-        do {
-            try FileManager.default.moveItem(at: file.url, to: newURL)
-            refreshFileTree()
-            refreshAllFolderTrees()
-            // Update selection if renamed file was selected
-            if selectedFile?.url == file.url {
-                if let newFile = findFileInFolderTrees(url: newURL) ?? findFileItem(url: newURL, in: fileTree) {
-                    selectFile(newFile)
-                }
+        let performRename = { [weak self] (syncedContent: String?) in
+            guard let self = self else { return }
+            if let idx = self.openTabs.firstIndex(where: { $0.file.url == file.url && $0.id == self.activeTabId }),
+               let syncedContent {
+                self.openTabs[idx].content = syncedContent
+                self.openTabs[idx].isEdited = self.isEdited
             }
-        } catch {
-            let errAlert = NSAlert(error: error)
-            errAlert.runModal()
+
+            do {
+                try FileManager.default.moveItem(at: file.url, to: newURL)
+                self.removeRecentFile(file.url)
+                self.recordRecentFile(newURL)
+                self.refreshFileTree()
+                self.refreshAllFolderTrees()
+                let newFile = self.findFileInFolderTrees(url: newURL)
+                    ?? self.findFileItem(url: newURL, in: self.fileTree)
+                    ?? FileItem(url: newURL, isDirectory: file.isDirectory, children: nil)
+                self.replaceOpenTabFile(oldURL: file.url, newFile: newFile)
+                if self.activeTabId == nil, let selected = self.selectedFile, selected.url == newURL {
+                    self.selectedFile = newFile
+                }
+            } catch {
+                self.showErrorAlert(title: "Rename Failed", error: error)
+            }
+        }
+
+        if selectedFile?.url == file.url {
+            syncEditorContent { syncedContent in
+                performRename(syncedContent)
+            }
+        } else {
+            performRename(nil)
         }
     }
 
@@ -886,12 +1089,35 @@ class AppState: ObservableObject {
         let destination = destinationDirectory.appendingPathComponent(file.url.lastPathComponent)
         guard file.url != destination else { return }
 
-        do {
-            try FileManager.default.moveItem(at: file.url, to: destination)
-            refreshFileTree()
-            refreshAllFolderTrees()
-        } catch {
-            showErrorAlert(title: "Move Failed", error: error)
+        let performMove = { [weak self] (syncedContent: String?) in
+            guard let self = self else { return }
+            if let idx = self.openTabs.firstIndex(where: { $0.file.url == file.url && $0.id == self.activeTabId }),
+               let syncedContent {
+                self.openTabs[idx].content = syncedContent
+                self.openTabs[idx].isEdited = self.isEdited
+            }
+
+            do {
+                try FileManager.default.moveItem(at: file.url, to: destination)
+                self.removeRecentFile(file.url)
+                self.recordRecentFile(destination)
+                self.refreshFileTree()
+                self.refreshAllFolderTrees()
+                let newFile = self.findFileInFolderTrees(url: destination)
+                    ?? self.findFileItem(url: destination, in: self.fileTree)
+                    ?? FileItem(url: destination, isDirectory: file.isDirectory, children: nil)
+                self.replaceOpenTabFile(oldURL: file.url, newFile: newFile)
+            } catch {
+                self.showErrorAlert(title: "Move Failed", error: error)
+            }
+        }
+
+        if selectedFile?.url == file.url {
+            syncEditorContent { syncedContent in
+                performMove(syncedContent)
+            }
+        } else {
+            performMove(nil)
         }
     }
 

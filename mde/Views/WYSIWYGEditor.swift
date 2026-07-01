@@ -346,23 +346,26 @@ struct WYSIWYGEditor: NSViewRepresentable {
             parent.markdown = textView.string
 
             let currentLine = activeLineRange(in: textView)
-            let needsFullRestyle = pendingReplacement?.contains("\n") == true
-            if needsFullRestyle {
-                restyleAll(in: textView)
-            } else {
-                var targets: [NSRange] = [currentLine]
-                if lastActiveLineRange.location != NSNotFound {
-                    targets.append(lastActiveLineRange)
-                }
-                if let pendingEditedRange {
-                    targets.append(pendingEditedRange)
-                }
-                restyleParagraphs(in: textView, touching: targets)
+            var targets: [NSRange] = [currentLine]
+            if lastActiveLineRange.location != NSNotFound {
+                targets.append(lastActiveLineRange)
             }
+            if let pendingEditedRange {
+                targets.append(pendingEditedRange)
+                if pendingReplacement?.contains("\n") == true {
+                    let nsText = textView.string as NSString
+                    let location = max(0, pendingEditedRange.location - 1)
+                    let upperBound = min(nsText.length, pendingEditedRange.upperBound + 1)
+                    targets.append(NSRange(location: location, length: max(0, upperBound - location)))
+                }
+            }
+            restyleParagraphs(in: textView, touching: targets)
 
             pendingEditedRange = nil
             pendingReplacement = nil
-            syncFindState(in: textView, forceRefresh: true)
+            if parent.isFindPresented {
+                syncFindState(in: textView, forceRefresh: true)
+            }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -374,6 +377,19 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         func syncFindState(in textView: NSTextView, forceRefresh: Bool = false) {
+            guard parent.isFindPresented else {
+                if lastFindPresented || !matchRanges.isEmpty {
+                    matchRanges = []
+                    currentMatchIndex = -1
+                    applyFindHighlights(in: textView)
+                    parent.onFindResult(0, 0)
+                }
+                lastFindPresented = false
+                lastFindQuery = parent.findQuery
+                lastFindCaseSensitive = parent.isFindCaseSensitive
+                return
+            }
+
             let textChanged = lastSearchedText != textView.string
             let shouldRefresh = forceRefresh ||
                 textChanged ||

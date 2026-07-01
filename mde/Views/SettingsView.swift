@@ -7,23 +7,38 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             AppearanceSettings()
-                .tabItem { Label("Appearance", systemImage: "paintbrush") }
+                .tabItem {
+                    HeroIcon(.paintBrush)
+                    Text("Appearance")
+                }
                 .tag(0)
 
             EditorSettings()
-                .tabItem { Label("Editor", systemImage: "pencil") }
+                .tabItem {
+                    HeroIcon(.pencil)
+                    Text("Editor")
+                }
                 .tag(1)
 
             PreviewSettings()
-                .tabItem { Label("Preview", systemImage: "eye") }
+                .tabItem {
+                    HeroIcon(.eye)
+                    Text("Preview")
+                }
                 .tag(2)
 
             ShortcutsSettings()
-                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tabItem {
+                    HeroIcon(.commandLine)
+                    Text("Shortcuts")
+                }
                 .tag(3)
 
             ThemePresetsView()
-                .tabItem { Label("Presets", systemImage: "swatchpalette") }
+                .tabItem {
+                    HeroIcon(.swatch)
+                    Text("Presets")
+                }
                 .tag(4)
         }
         .environmentObject(appState)

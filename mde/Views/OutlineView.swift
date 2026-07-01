@@ -10,10 +10,8 @@ struct OutlineHeading: Identifiable, Hashable {
 
 struct OutlineView: View {
     @EnvironmentObject var appState: AppState
-
-    private var headings: [OutlineHeading] {
-        Self.parseHeadings(from: appState.currentContent)
-    }
+    @State private var headings: [OutlineHeading] = []
+    @State private var parseWorkItem: DispatchWorkItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,6 +66,32 @@ struct OutlineView: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .onAppear {
+            scheduleHeadingParse(for: appState.currentContent)
+        }
+        .onChange(of: appState.currentContent) { content in
+            scheduleHeadingParse(for: content)
+        }
+        .onDisappear {
+            parseWorkItem?.cancel()
+            parseWorkItem = nil
+        }
+    }
+
+    private func scheduleHeadingParse(for content: String) {
+        parseWorkItem?.cancel()
+
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem {
+            let parsed = Self.parseHeadings(from: content)
+            DispatchQueue.main.async {
+                guard !workItem.isCancelled else { return }
+                headings = parsed
+            }
+        }
+
+        parseWorkItem = workItem
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12, execute: workItem)
     }
 
     static func parseHeadings(from markdown: String) -> [OutlineHeading] {
@@ -80,25 +104,28 @@ struct OutlineView: View {
             let lineString = String(line)
             let trimmed = lineString.trimmingCharacters(in: .whitespaces)
 
-            if trimmed.hasPrefix("```") {
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 isInsideCodeBlock.toggle()
-            } else if !isInsideCodeBlock,
-                      let match = lineString.range(of: #"^(#{1,6})\s+(.+?)\s*$"#, options: .regularExpression) {
-                let headingLine = String(lineString[match])
-                let hashes = headingLine.prefix { $0 == "#" }
-                let rawTitle = headingLine.dropFirst(hashes.count).trimmingCharacters(in: .whitespaces)
-                let title = rawTitle.replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression)
+            } else if !isInsideCodeBlock {
+                let hashes = line.prefix { $0 == "#" }
+                let hashCount = hashes.count
+                if hashCount >= 1,
+                   hashCount <= 6,
+                   line.dropFirst(hashCount).first?.isWhitespace == true {
+                    let rawTitle = String(line.dropFirst(hashCount)).trimmingCharacters(in: .whitespaces)
+                    let title = strippedClosingHashes(from: rawTitle)
 
-                if !title.isEmpty {
-                    headings.append(
-                        OutlineHeading(
-                            id: headings.count,
-                            level: hashes.count,
-                            title: title,
-                            line: lineIndex,
-                            location: location
+                    if !title.isEmpty {
+                        headings.append(
+                            OutlineHeading(
+                                id: headings.count,
+                                level: hashCount,
+                                title: title,
+                                line: lineIndex,
+                                location: location
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -106,5 +133,15 @@ struct OutlineView: View {
         }
 
         return headings
+    }
+
+    private static func strippedClosingHashes(from rawTitle: String) -> String {
+        var title = rawTitle.trimmingCharacters(in: .whitespaces)
+        guard title.hasSuffix("#") else { return title }
+
+        while title.hasSuffix("#") {
+            title.removeLast()
+        }
+        return title.trimmingCharacters(in: .whitespaces)
     }
 }

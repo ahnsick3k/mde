@@ -17,7 +17,7 @@ struct FindReplaceView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                HeroIcon(.magnifyingGlass, size: 16)
                     .foregroundColor(.secondary)
 
                 TextField("Find", text: $appState.findQuery)
@@ -35,14 +35,14 @@ struct FindReplaceView: View {
                 Button {
                     appState.requestFindAction(.findPrevious)
                 } label: {
-                    Image(systemName: "chevron.up")
+                    HeroIcon(.chevronUp, size: 14)
                 }
                 .disabled(!hasMatches)
 
                 Button {
                     appState.requestFindAction(.findNext)
                 } label: {
-                    Image(systemName: "chevron.down")
+                    HeroIcon(.chevronDown, size: 14)
                 }
                 .disabled(!hasMatches)
 
@@ -59,20 +59,20 @@ struct FindReplaceView: View {
                 Button {
                     toggleReplaceRow()
                 } label: {
-                    Image(systemName: appState.isReplaceBarVisible ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+                    HeroIcon(appState.isReplaceBarVisible ? .arrowsPointingIn : .arrowsPointingOut, size: 14)
                 }
                 .help(appState.isReplaceBarVisible ? "Hide Replace" : "Show Replace")
 
                 Button {
                     appState.dismissFindReplace()
                 } label: {
-                    Image(systemName: "xmark")
+                    HeroIcon(.xMark, size: 14)
                 }
             }
 
             if appState.isReplaceBarVisible {
                 HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    HeroIcon(.arrowPath, size: 16)
                         .foregroundColor(.secondary)
 
                     TextField("Replace", text: $appState.replaceQuery)

@@ -3,6 +3,15 @@ import UniformTypeIdentifiers
 
 struct SidebarView: View {
     @EnvironmentObject var appState: AppState
+    @AppStorage("outlinePanelHeight") private var outlinePanelHeight: Double = 200
+    @AppStorage("isOutlinePanelCollapsed") private var isOutlinePanelCollapsed = false
+    @State private var outlineDragStartHeight: Double?
+    @State private var outlineHeadingCount = 0
+    @State private var outlineCountWorkItem: DispatchWorkItem?
+
+    private var hasOutlineContent: Bool {
+        appState.selectedFile != nil && !appState.currentContent.isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,29 +28,26 @@ struct SidebarView: View {
                             HStack {
                                 Text(order.rawValue)
                                 if appState.sortOrder == order {
-                                    Image(systemName: "checkmark")
+                                    HeroIcon(.check, size: 14)
                                 }
                             }
                         }
                     }
                 } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 12))
+                    HeroIcon(.arrowsUpDown, size: 14)
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 20)
                 .help("Sort Files")
 
                 Button(action: { appState.createNewFile() }) {
-                    Image(systemName: "plus.square.on.square")
-                        .font(.system(size: 12))
+                    HeroIcon(.documentPlus, size: 14)
                 }
                 .buttonStyle(.plain)
                 .help("New File")
 
                 Button(action: { appState.openFolder() }) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 12))
+                    HeroIcon(.folderPlus, size: 14)
                 }
                 .buttonStyle(.plain)
                 .help("Add Folder")
@@ -55,8 +61,7 @@ struct SidebarView: View {
             if appState.workspaceFolders.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 32))
+                    HeroIcon(.documentMagnifyingGlass, size: 32)
                         .foregroundColor(.secondary)
                     Text("No folders")
                         .font(.caption)
@@ -78,14 +83,164 @@ struct SidebarView: View {
                 }
             }
 
-            // Outline panel
-            if appState.selectedFile != nil && !appState.currentContent.isEmpty {
-                Divider()
-                OutlineView()
-                    .frame(maxHeight: 200)
+            if hasOutlineContent {
+                ResizableOutlinePanel(
+                    height: $outlinePanelHeight,
+                    dragStartHeight: $outlineDragStartHeight,
+                    isCollapsed: $isOutlinePanelCollapsed,
+                    headingCount: outlineHeadingCount
+                )
+                .environmentObject(appState)
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .onAppear {
+            scheduleOutlineCount(for: appState.currentContent)
+        }
+        .onChange(of: appState.currentContent) { content in
+            scheduleOutlineCount(for: content)
+        }
+        .onDisappear {
+            outlineCountWorkItem?.cancel()
+            outlineCountWorkItem = nil
+        }
+    }
+
+    private func scheduleOutlineCount(for content: String) {
+        outlineCountWorkItem?.cancel()
+
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem {
+            let count = OutlineView.parseHeadings(from: content).count
+            DispatchQueue.main.async {
+                guard !workItem.isCancelled else { return }
+                outlineHeadingCount = count
+            }
+        }
+
+        outlineCountWorkItem = workItem
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2, execute: workItem)
+    }
+}
+
+// MARK: - Resizable Outline Panel
+
+private struct ResizableOutlinePanel: View {
+    @EnvironmentObject var appState: AppState
+    @Binding var height: Double
+    @Binding var dragStartHeight: Double?
+    @Binding var isCollapsed: Bool
+    let headingCount: Int
+
+    private let minHeight: Double = 96
+    private let maxHeight: Double = 520
+    private let collapsedHeight: CGFloat = 36
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+
+            OutlineResizeHandle(
+                height: $height,
+                dragStartHeight: $dragStartHeight,
+                minHeight: minHeight,
+                maxHeight: maxHeight
+            )
+            .disabled(isCollapsed)
+
+            if isCollapsed {
+                collapsedHeader
+                    .frame(height: collapsedHeight)
+            } else {
+                OutlineView()
+                    .frame(height: CGFloat(clampedHeight))
+            }
+        }
+        .contextMenu {
+            outlineMenuItems
+        }
+    }
+
+    private var collapsedHeader: some View {
+        Button {
+            isCollapsed = false
+        } label: {
+            HStack(spacing: 8) {
+                HeroIcon(.chevronUp, size: 13)
+                    .foregroundColor(.secondary)
+                    .frame(width: 14)
+                Text("Outline")
+                    .font(.system(size: appState.theme.sidebarFontSize, weight: .semibold))
+                Spacer()
+                Text("\(headingCount)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show Outline")
+    }
+
+    @ViewBuilder
+    private var outlineMenuItems: some View {
+        if isCollapsed {
+            Button("Show Outline") {
+                isCollapsed = false
+            }
+        } else {
+            Button("Hide Outline") {
+                isCollapsed = true
+            }
+            Button("Reset Outline Height") {
+                height = 200
+            }
+        }
+    }
+
+    private var clampedHeight: Double {
+        min(max(height, minHeight), maxHeight)
+    }
+}
+
+private struct OutlineResizeHandle: View {
+    @Binding var height: Double
+    @Binding var dragStartHeight: Double?
+    let minHeight: Double
+    let maxHeight: Double
+    @State private var isHovered = false
+
+    var body: some View {
+        Rectangle()
+            .fill(isHovered ? Color.accentColor.opacity(0.35) : Color.clear)
+            .frame(height: 6)
+            .overlay(
+                Capsule()
+                    .fill(Color.secondary.opacity(isHovered ? 0.65 : 0.28))
+                    .frame(width: 36, height: 2)
+            )
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                isHovered = hovering
+                if hovering {
+                    NSCursor.resizeUpDown.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        let start = dragStartHeight ?? height
+                        dragStartHeight = start
+                        height = min(max(start - Double(value.translation.height), minHeight), maxHeight)
+                    }
+                    .onEnded { _ in
+                        dragStartHeight = nil
+                    }
+            )
+            .help("Resize Outline")
     }
 }
 
@@ -111,12 +266,10 @@ struct WorkspaceFolderSection: View {
         VStack(spacing: 0) {
             // Workspace root folder header
             HStack(spacing: 8) {
-                Image(systemName: folder.isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
+                HeroIcon(folder.isExpanded ? .chevronDown : .chevronRight, size: 13)
                     .foregroundColor(.secondary)
                     .frame(width: 14)
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 16))
+                HeroIcon(.folder, size: 16)
                     .foregroundColor(.accentColor)
                 Text(folder.name)
                     .font(.system(size: appState.theme.sidebarFontSize + 1, weight: .bold))
@@ -188,14 +341,12 @@ struct FileTreeRow: View {
         // Row content
         HStack(spacing: 6) {
             if item.isDirectory {
-                Image(systemName: item.isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .medium))
+                HeroIcon(item.isExpanded ? .chevronDown : .chevronRight, size: 12)
                     .foregroundColor(.secondary)
                     .frame(width: 10)
             }
 
-            Image(systemName: item.icon)
-                .font(.system(size: item.isDirectory ? 12 : 11))
+            HeroIcon(item.icon, size: item.isDirectory ? 14 : 13)
                 .foregroundColor(item.isDirectory ? .accentColor.opacity(0.7) : .secondary)
 
             Text(item.name)

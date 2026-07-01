@@ -7,6 +7,12 @@ struct QuickOpenView: View {
     @State private var query = ""
     @State private var results: [QuickOpenResult] = []
     @State private var selectionIndex = 0
+    @State private var indexedFiles: [URL] = []
+    @State private var isIndexing = false
+    @State private var indexGeneration = 0
+    @State private var resultGeneration = 0
+    private let ignoredDirectoryNames: Set<String> = ["node_modules", "build", "dist", "DerivedData", ".build", "Pods"]
+    private let maxResults = 200
 
     var body: some View {
         ZStack {
@@ -18,7 +24,7 @@ struct QuickOpenView: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Image(systemName: "doc.text.magnifyingglass")
+                    HeroIcon(.documentMagnifyingGlass, size: 17)
                         .foregroundColor(.secondary)
 
                     QuickOpenInputField(
@@ -42,12 +48,11 @@ struct QuickOpenView: View {
                             if results.isEmpty {
                                 VStack(spacing: 10) {
                                     Spacer(minLength: 36)
-                                    Image(systemName: "folder")
-                                        .font(.system(size: 28))
+                                    HeroIcon(isIndexing ? .arrowPath : .folder, size: 28)
                                         .foregroundColor(.secondary)
-                                    Text(query.isEmpty ? "No files available" : "No matching files")
+                                    Text(isIndexing ? "Indexing files" : (query.isEmpty ? "No files available" : "No matching files"))
                                         .font(.headline)
-                                    Text(query.isEmpty ? "Open a workspace folder to browse files." : "Try a broader file name.")
+                                    Text(isIndexing ? "Scanning workspace folders." : (query.isEmpty ? "Open a workspace folder to browse files." : "Try a broader file name."))
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                     Spacer(minLength: 36)
@@ -59,7 +64,7 @@ struct QuickOpenView: View {
                                         open(result)
                                     } label: {
                                         HStack(spacing: 12) {
-                                            Image(systemName: iconName(for: result.url))
+                                            HeroIcon(iconName(for: result.url), size: 16)
                                                 .foregroundColor(.secondary)
                                                 .frame(width: 16)
 
@@ -114,16 +119,14 @@ struct QuickOpenView: View {
             .shadow(color: .black.opacity(0.12), radius: 24, y: 12)
         }
         .onAppear {
+            refreshIndex()
             rebuildResults()
         }
         .onChange(of: query) { _ in
             rebuildResults()
         }
-        .onChange(of: appState.folderFileTrees) { _ in
-            rebuildResults()
-        }
         .onChange(of: appState.workspaceFolders) { _ in
-            rebuildResults()
+            refreshIndex()
         }
         .onExitCommand {
             isPresented = false
@@ -133,41 +136,77 @@ struct QuickOpenView: View {
     private func rebuildResults() {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = allFiles()
+        resultGeneration += 1
+        let generation = resultGeneration
 
-        results = files.compactMap { fileURL in
-            let parentPath = fileURL.deletingLastPathComponent().path
-            let score = quickOpenScore(for: fileURL, query: trimmedQuery)
-            guard score != nil || trimmedQuery.isEmpty else { return nil }
-            return QuickOpenResult(url: fileURL, parentPath: parentPath, score: score ?? 0)
-        }
-        .sorted { lhs, rhs in
-            if lhs.score == rhs.score {
-                return lhs.url.path.localizedCaseInsensitiveCompare(rhs.url.path) == .orderedAscending
+        DispatchQueue.global(qos: .userInitiated).async {
+            let computed: [QuickOpenResult] = files.compactMap { fileURL -> QuickOpenResult? in
+                let parentPath = fileURL.deletingLastPathComponent().path
+                let score = quickOpenScore(for: fileURL, query: trimmedQuery)
+                guard score != nil || trimmedQuery.isEmpty else { return nil }
+                return QuickOpenResult(url: fileURL, parentPath: parentPath, score: score ?? 0)
             }
-            return lhs.score > rhs.score
-        }
+            .sorted { lhs, rhs in
+                if lhs.score == rhs.score {
+                    return lhs.url.path.localizedCaseInsensitiveCompare(rhs.url.path) == .orderedAscending
+                }
+                return lhs.score > rhs.score
+            }
+            .prefix(maxResults)
+            .map { $0 }
 
-        if selectionIndex >= results.count {
-            selectionIndex = max(0, results.count - 1)
+            DispatchQueue.main.async {
+                guard generation == resultGeneration else { return }
+                results = computed
+                if selectionIndex >= results.count {
+                    selectionIndex = max(0, results.count - 1)
+                }
+            }
         }
     }
 
     private func allFiles() -> [URL] {
-        var urls = Set<URL>()
-
-        for items in appState.folderFileTrees.values {
-            collectFiles(from: items, into: &urls)
-        }
-
-        return urls.sorted { $0.path.localizedCaseInsensitiveCompare($1.path) == .orderedAscending }
+        indexedFiles
     }
 
-    private func collectFiles(from items: [FileItem], into urls: inout Set<URL>) {
-        for item in items {
-            if item.isDirectory {
-                collectFiles(from: item.children ?? [], into: &urls)
-            } else {
-                urls.insert(item.url)
+    private func refreshIndex() {
+        let folders = appState.workspaceFolders
+        indexGeneration += 1
+        let generation = indexGeneration
+        isIndexing = true
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fileManager = FileManager.default
+            var urls = Set<URL>()
+
+            for folder in folders {
+                guard let enumerator = fileManager.enumerator(
+                    at: folder.url,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                ) else { continue }
+
+                for case let fileURL as URL in enumerator {
+                    let values = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+                    if values?.isDirectory == true {
+                        if ignoredDirectoryNames.contains(fileURL.lastPathComponent) {
+                            enumerator.skipDescendants()
+                        }
+                        continue
+                    }
+
+                    guard MarkdownFileSupport.isEditableTextFile(fileURL) else { continue }
+                    guard values?.isRegularFile == true else { continue }
+                    urls.insert(fileURL)
+                }
+            }
+
+            let sorted = urls.sorted { $0.path.localizedCaseInsensitiveCompare($1.path) == .orderedAscending }
+            DispatchQueue.main.async {
+                guard generation == indexGeneration else { return }
+                indexedFiles = sorted
+                isIndexing = false
+                rebuildResults()
             }
         }
     }
@@ -261,12 +300,9 @@ struct QuickOpenView: View {
         isPresented = false
     }
 
-    private func iconName(for url: URL) -> String {
-        switch url.pathExtension.lowercased() {
-        case "md", "markdown": return "doc.text"
-        case "txt": return "doc.plaintext"
-        default: return "doc"
-        }
+    private func iconName(for url: URL) -> HeroIconName {
+        if MarkdownFileSupport.isMarkdownFile(url) { return .documentText }
+        return .document
     }
 }
 

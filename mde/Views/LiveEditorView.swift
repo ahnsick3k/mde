@@ -8,11 +8,11 @@ enum EditorMode: Int, CaseIterable {
     case code = 1
     case split = 2
 
-    var icon: String {
+    var icon: HeroIconName {
         switch self {
-        case .edit: return "pencil"
-        case .code: return "chevron.left.forwardslash.chevron.right"
-        case .split: return "rectangle.split.2x1"
+        case .edit: return .pencil
+        case .code: return .codeBracket
+        case .split: return .viewColumns
         }
     }
 
@@ -111,7 +111,10 @@ struct LiveEditorView: View {
                 Button {
                     appState.focusMode.toggle()
                 } label: {
-                    Label("Focus", systemImage: appState.focusMode ? "eye.circle.fill" : "eye.circle")
+                    HStack(spacing: 6) {
+                        HeroIcon(.eye, size: 15)
+                        Text("Focus")
+                    }
                 }
                 .help("Toggle Focus Mode")
             }
@@ -295,90 +298,56 @@ struct EmptyEditorStateView: View {
     @EnvironmentObject var appState: AppState
 
     var body: some View {
-        VStack(spacing: 24) {
-            VStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 88, height: 88)
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
-
-                VStack(spacing: 6) {
-                    Text("mde")
-                        .font(.system(size: 28, weight: .semibold))
-                    Text("Create a note, open a folder, or jump back into a recent file.")
-                        .font(.system(size: 14))
-                        .foregroundColor(.secondary)
-                }
+        VStack(spacing: 28) {
+            VStack(spacing: 2) {
+                Text("MDE")
+                    .font(.system(size: 76, weight: .bold))
+                    .foregroundColor(.primary)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     appState.createNewFile()
                 } label: {
-                    EmptyStateActionLabel(title: "Create New File", shortcut: "⌘⇧N", systemImage: "square.and.pencil")
+                    EmptyStateActionLabel(title: "Create New File", shortcut: "⌘⇧N", icon: .pencilSquare)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(EmptyStatePrimaryButtonStyle())
 
                 Button {
                     appState.openFolder()
                 } label: {
-                    EmptyStateActionLabel(title: "Open Folder", shortcut: "⌘⇧O", systemImage: "folder.badge.plus")
+                    EmptyStateActionLabel(title: "Open Folder", shortcut: "⌘⇧O", icon: .folderPlus)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(EmptyStateSecondaryButtonStyle())
             }
 
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Recent Files")
-                    .font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Recent Files")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Spacer()
+                }
 
                 if appState.recentFiles.isEmpty {
-                    Text("Your last opened markdown files will appear here.")
-                        .font(.system(size: 13))
-                        .foregroundColor(.secondary)
+                    EmptyRecentFilesPlaceholder()
                 } else {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 4) {
                         ForEach(Array(appState.recentFiles.prefix(5)), id: \.path) { url in
                             Button {
                                 appState.openRecentFile(url)
                             } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "doc.text")
-                                        .foregroundColor(.accentColor)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(url.lastPathComponent)
-                                            .foregroundColor(.primary)
-                                        Text(url.deletingLastPathComponent().path)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(Color(nsColor: .controlBackgroundColor))
-                                )
+                                RecentFileRow(url: url)
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            .frame(maxWidth: 520, alignment: .leading)
-
-            VStack(spacing: 6) {
-                Text("Keyboard Shortcuts")
-                    .font(.subheadline.weight(.medium))
-                Text("⌘⇧N New File   •   ⌘⇧O Open Folder   •   ⌘S Save")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            .frame(width: 430, alignment: .leading)
         }
-        .padding(40)
+        .padding(.horizontal, 40)
+        .padding(.vertical, 48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
     }
@@ -387,18 +356,107 @@ struct EmptyEditorStateView: View {
 private struct EmptyStateActionLabel: View {
     let title: String
     let shortcut: String
-    let systemImage: String
+    let icon: HeroIconName
+
+    var body: some View {
+        HStack(spacing: 9) {
+            HeroIcon(icon, size: 17)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(shortcut)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 156, height: 42)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct EmptyStatePrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.white)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color.accentColor.opacity(configuration.isPressed ? 0.82 : 1))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            )
+    }
+}
+
+private struct EmptyStateSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(.primary)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(configuration.isPressed ? 0.7 : 1))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+    }
+}
+
+private struct EmptyRecentFilesPlaceholder: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            HeroIcon(.folder, size: 16)
+                .foregroundColor(.secondary)
+                .frame(width: 22, height: 22)
+            Text("No recent files")
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        )
+    }
+}
+
+private struct RecentFileRow: View {
+    let url: URL
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: systemImage)
+            HeroIcon(.documentText, size: 16)
+                .foregroundColor(.accentColor)
+                .frame(width: 22, height: 22)
+
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(shortcut)
-                    .font(.caption)
+                Text(url.lastPathComponent)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(url.deletingLastPathComponent().path)
+                    .font(.system(size: 11))
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
+
+            Spacer(minLength: 8)
         }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
 
@@ -434,8 +492,7 @@ struct TabItemView: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: tab.file.icon)
-                .font(.system(size: 10))
+            HeroIcon(tab.file.icon, size: 12)
                 .foregroundColor(.secondary)
 
             if isRenaming {
@@ -459,8 +516,7 @@ struct TabItemView: View {
             }
 
             // Close button
-            Image(systemName: "xmark")
-                .font(.system(size: 8, weight: .bold))
+            HeroIcon(.xMark, size: 11)
                 .foregroundColor(.secondary)
                 .frame(width: 16, height: 16)
                 .contentShape(Rectangle())
@@ -487,18 +543,7 @@ struct TabItemView: View {
         isRenaming = false
         let newName = renameText.trimmingCharacters(in: .whitespaces)
         guard !newName.isEmpty, newName != tab.file.name else { return }
-        let newURL = tab.file.url.deletingLastPathComponent().appendingPathComponent(newName)
-        do {
-            try FileManager.default.moveItem(at: tab.file.url, to: newURL)
-            appState.refreshFileTree()
-            appState.refreshAllFolderTrees()
-            if let newFile = appState.findFileInFolderTrees(url: newURL) ?? appState.findFileItem(url: newURL, in: appState.fileTree) {
-                appState.updateTabFile(tab, newFile: newFile)
-            }
-        } catch {
-            let errAlert = NSAlert(error: error)
-            errAlert.runModal()
-        }
+        appState.renameFile(tab.file, to: newName)
     }
 }
 
@@ -519,8 +564,7 @@ struct FloatingInsertMenu: View {
         HStack(spacing: 8) {
             // Plus / Close button
             Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() } }) {
-                Image(systemName: isExpanded ? "xmark" : "plus")
-                    .font(.system(size: 14, weight: .light))
+                HeroIcon(isExpanded ? .xMark : .plus, size: 16)
                     .foregroundColor(.secondary)
                     .frame(width: 28, height: 28)
                     .background(
@@ -532,10 +576,10 @@ struct FloatingInsertMenu: View {
 
             if isExpanded {
                 HStack(spacing: 6) {
-                    insertButton(icon: "text.cursor", type: .text, help: "Insert Text Block")
-                    insertButton(icon: "camera", type: .photo, help: "Insert Photo")
-                    insertButton(icon: "chevron.left.forwardslash.chevron.right", type: .code, help: "Insert Code")
-                    insertButton(icon: "minus", type: .divider, help: "Insert Divider")
+                    insertButton(icon: .pencil, type: .text, help: "Insert Text Block")
+                    insertButton(icon: .photo, type: .photo, help: "Insert Photo")
+                    insertButton(icon: .codeBracket, type: .code, help: "Insert Code")
+                    insertButton(icon: .minus, type: .divider, help: "Insert Divider")
                 }
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
@@ -545,10 +589,9 @@ struct FloatingInsertMenu: View {
         .animation(.easeInOut(duration: 0.2), value: isExpanded)
     }
 
-    private func insertButton(icon: String, type: InsertType, help: String) -> some View {
+    private func insertButton(icon: HeroIconName, type: InsertType, help: String) -> some View {
         Button(action: { onInsert(type) }) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .light))
+            HeroIcon(icon, size: 15)
                 .foregroundColor(.secondary)
                 .frame(width: 28, height: 28)
                 .background(
@@ -1388,21 +1431,40 @@ struct MarkdownRenderedPreview: NSViewRepresentable {
             webView.pageZoom = zoomLevel
         }
 
-        let html = generateHTML(from: text)
+        let isDark = theme.appearance == .dark || (theme.appearance == .system && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let textSnapshot = text
+        let baseURLSnapshot = baseURL
         let basePath = baseURL?.path
-        guard html != context.coordinator.lastHTML || basePath != context.coordinator.lastBasePath else { return }
-        context.coordinator.lastHTML = html
-        context.coordinator.lastBasePath = basePath
-        webView.loadHTMLString(html, baseURL: baseURL)
+        let coordinator = context.coordinator
+
+        coordinator.renderWorkItem?.cancel()
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem {
+            let html = generateHTML(from: textSnapshot, isDark: isDark)
+            DispatchQueue.main.async { [weak webView] in
+                guard !workItem.isCancelled, let webView else { return }
+                guard html != coordinator.lastHTML || basePath != coordinator.lastBasePath else { return }
+                coordinator.lastHTML = html
+                coordinator.lastBasePath = basePath
+                webView.loadHTMLString(html, baseURL: baseURLSnapshot)
+            }
+        }
+
+        coordinator.renderWorkItem = workItem
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.18, execute: workItem)
     }
 
     class Coordinator {
         var lastHTML = ""
         var lastBasePath: String?
+        var renderWorkItem: DispatchWorkItem?
+
+        deinit {
+            renderWorkItem?.cancel()
+        }
     }
 
-    private func generateHTML(from markdown: String) -> String {
-        let isDark = theme.appearance == .dark || (theme.appearance == .system && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+    private func generateHTML(from markdown: String, isDark: Bool) -> String {
         let textColor = isDark ? "#e0e0e0" : "#1d1d1f"
         let bgColor = isDark ? "#1e1e1e" : "#ffffff"
         let codeBackground = isDark ? "#2d2d2d" : "#f5f5f5"
@@ -1667,6 +1729,17 @@ struct RawCodeEditor: NSViewRepresentable {
     var findActionRequest: FindReplaceActionRequest?
     var onFindResult: (Int, Int) -> Void
 
+    private var styleSignature: RawCodeStyleSignature {
+        RawCodeStyleSignature(
+            editorFontName: theme.editorFontName,
+            editorFontSize: theme.editorFontSize,
+            editorLineSpacing: theme.editorLineSpacing,
+            zoomLevel: zoomLevel,
+            isDark: isDark,
+            focusMode: focusMode
+        )
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
@@ -1699,6 +1772,7 @@ struct RawCodeEditor: NSViewRepresentable {
         scrollView.backgroundColor = NSColor.textBackgroundColor
 
         context.coordinator.textView = textView
+        context.coordinator.lastStyleSignature = styleSignature
         context.coordinator.applyTextStyling(to: textView)
         return scrollView
     }
@@ -1708,26 +1782,35 @@ struct RawCodeEditor: NSViewRepresentable {
         context.coordinator.parent = self
 
         let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        var needsTextStyling = context.coordinator.lastStyleSignature != styleSignature
         if scrollView.appearance?.name != targetAppearance?.name {
             scrollView.appearance = targetAppearance
             textView.appearance = targetAppearance
             textView.backgroundColor = NSColor.textBackgroundColor
             scrollView.backgroundColor = NSColor.textBackgroundColor
             textView.textColor = NSColor.textColor
+            needsTextStyling = true
         }
 
         if textView.string != text {
             let ranges = textView.selectedRanges
             textView.string = text
             textView.selectedRanges = ranges
+            needsTextStyling = true
         }
 
         let font = editorFont()
         if textView.font?.fontName != font.fontName || textView.font?.pointSize != font.pointSize {
             textView.font = font
+            needsTextStyling = true
         }
 
-        context.coordinator.applyTextStyling(to: textView)
+        context.coordinator.lastStyleSignature = styleSignature
+        if needsTextStyling {
+            context.coordinator.applyTextStyling(to: textView)
+        } else {
+            context.coordinator.refreshTypingAttributes(in: textView)
+        }
 
         if let action = formattingAction {
             context.coordinator.applyFormatting(action, to: textView)
@@ -1767,6 +1850,7 @@ struct RawCodeEditor: NSViewRepresentable {
         private var lastFindPresented = false
         private var lastSearchedText = ""
         private var lastHandledFindActionID: UUID?
+        fileprivate var lastStyleSignature: RawCodeStyleSignature?
 
         init(_ parent: RawCodeEditor) {
             self.parent = parent
@@ -1776,7 +1860,9 @@ struct RawCodeEditor: NSViewRepresentable {
             guard let tv = notification.object as? NSTextView else { return }
             parent.text = tv.string
             applyTextStyling(to: tv)
-            syncFindState(in: tv, forceRefresh: true)
+            if parent.isFindPresented {
+                syncFindState(in: tv, forceRefresh: true)
+            }
         }
 
         func focus(on request: EditorFocusRequest, in textView: NSTextView) {
@@ -1790,15 +1876,31 @@ struct RawCodeEditor: NSViewRepresentable {
             textView.window?.makeFirstResponder(textView)
             textView.setSelectedRange(safeRange)
             textView.scrollRangeToVisible(safeRange)
-            applyTextStyling(to: textView)
+            if parent.focusMode || !matchRanges.isEmpty {
+                applyTextStyling(to: textView)
+            }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
+            guard parent.focusMode || !matchRanges.isEmpty else { return }
             applyTextStyling(to: tv)
         }
 
         func syncFindState(in textView: NSTextView, forceRefresh: Bool = false) {
+            guard parent.isFindPresented else {
+                if lastFindPresented || !matchRanges.isEmpty {
+                    matchRanges = []
+                    currentMatchIndex = -1
+                    applyTextStyling(to: textView)
+                    parent.onFindResult(0, 0)
+                }
+                lastFindPresented = false
+                lastFindQuery = parent.findQuery
+                lastFindCaseSensitive = parent.isFindCaseSensitive
+                return
+            }
+
             let textChanged = lastSearchedText != textView.string
             let shouldRefresh = forceRefresh ||
                 textChanged ||
@@ -1974,6 +2076,20 @@ struct RawCodeEditor: NSViewRepresentable {
             }
         }
 
+        func refreshTypingAttributes(in textView: NSTextView) {
+            let fontSize = parent.theme.editorFontSize * parent.zoomLevel
+            let font = NSFont(name: parent.theme.editorFontName, size: fontSize)
+                ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.lineSpacing = parent.theme.editorLineSpacing
+            textView.defaultParagraphStyle = paragraphStyle
+            textView.typingAttributes = [
+                .font: font,
+                .paragraphStyle: paragraphStyle,
+                .foregroundColor: NSColor.textColor
+            ]
+        }
+
         func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
             let range = textView.selectedRange()
             let nsText = textView.string as NSString
@@ -2011,4 +2127,13 @@ struct RawCodeEditor: NSViewRepresentable {
             syncFindState(in: textView, forceRefresh: true)
         }
     }
+}
+
+fileprivate struct RawCodeStyleSignature: Equatable {
+    let editorFontName: String
+    let editorFontSize: CGFloat
+    let editorLineSpacing: CGFloat
+    let zoomLevel: CGFloat
+    let isDark: Bool
+    let focusMode: Bool
 }

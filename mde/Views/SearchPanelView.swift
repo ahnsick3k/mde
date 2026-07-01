@@ -17,7 +17,7 @@ struct SearchPanelView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
+                    HeroIcon(.magnifyingGlass, size: 17)
                         .foregroundColor(.secondary)
 
                     TextField("Search across all workspace files", text: $viewModel.query)
@@ -29,7 +29,7 @@ struct SearchPanelView: View {
                         Button {
                             viewModel.query = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
+                            HeroIcon(.xCircle, size: 16)
                                 .foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain)
@@ -38,7 +38,7 @@ struct SearchPanelView: View {
                     Button {
                         isPresented = false
                     } label: {
-                        Image(systemName: "xmark")
+                        HeroIcon(.xMark, size: 16)
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -53,9 +53,9 @@ struct SearchPanelView: View {
                 Group {
                     if viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         SearchEmptyStateView(
-                            icon: "doc.text.magnifyingglass",
+                            icon: .documentMagnifyingGlass,
                             title: "Search all workspace files",
-                            message: "Type to search .md, .markdown, and .txt files."
+                            message: "Type to search Markdown and text files."
                         )
                     } else if viewModel.isSearching {
                         VStack(spacing: 12) {
@@ -69,7 +69,7 @@ struct SearchPanelView: View {
                         .frame(maxWidth: .infinity)
                     } else if viewModel.groups.isEmpty {
                         SearchEmptyStateView(
-                            icon: "magnifyingglass",
+                            icon: .magnifyingGlass,
                             title: "No results",
                             message: "Try a different search term."
                         )
@@ -202,15 +202,14 @@ private struct SearchSnippetView: View {
 }
 
 private struct SearchEmptyStateView: View {
-    let icon: String
+    let icon: HeroIconName
     let title: String
     let message: String
 
     var body: some View {
         VStack(spacing: 10) {
             Spacer()
-            Image(systemName: icon)
-                .font(.system(size: 30))
+            HeroIcon(icon, size: 30)
                 .foregroundColor(.secondary)
             Text(title)
                 .font(.headline)
@@ -246,7 +245,10 @@ private final class SearchPanelViewModel: ObservableObject {
     private var workspaceFolders: [WorkspaceFolder] = []
     private var cancellables = Set<AnyCancellable>()
     private var searchGeneration = 0
-    private let allowedExtensions = Set(["md", "markdown", "txt"])
+    private var currentSearchToken: SearchCancellationToken?
+    private let ignoredDirectoryNames: Set<String> = ["node_modules", "build", "dist", "DerivedData", ".build", "Pods"]
+    private let maxResultFiles = 250
+    private let maxMatchesPerFile = 100
 
     init() {
         $query
@@ -267,6 +269,7 @@ private final class SearchPanelViewModel: ObservableObject {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searchGeneration += 1
         let generation = searchGeneration
+        currentSearchToken?.cancel()
 
         guard !trimmedQuery.isEmpty else {
             groups = []
@@ -276,15 +279,24 @@ private final class SearchPanelViewModel: ObservableObject {
 
         isSearching = true
         let folders = workspaceFolders
+        let token = SearchCancellationToken()
+        currentSearchToken = token
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, allowedExtensions] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let fileManager = FileManager.default
-            let groupedResults = folders.compactMap { folder in
-                self.search(in: folder.url, query: trimmedQuery, fileManager: fileManager, allowedExtensions: allowedExtensions)
+            var groupedResults: [SearchResultGroup] = []
+
+            for folder in folders {
+                guard !token.isCancelled else { return }
+                groupedResults.append(contentsOf: self.search(in: folder.url, query: trimmedQuery, fileManager: fileManager, token: token))
+                if groupedResults.count >= self.maxResultFiles {
+                    groupedResults = Array(groupedResults.prefix(self.maxResultFiles))
+                    break
+                }
             }
-            .flatMap { $0 }
-            .sorted {
+
+            groupedResults.sort {
                 if $0.results.count == $1.results.count {
                     return $0.fileURL.path.localizedCaseInsensitiveCompare($1.fileURL.path) == .orderedAscending
                 }
@@ -292,17 +304,17 @@ private final class SearchPanelViewModel: ObservableObject {
             }
 
             DispatchQueue.main.async {
-                guard generation == self.searchGeneration else { return }
+                guard generation == self.searchGeneration, !token.isCancelled else { return }
                 self.groups = groupedResults
                 self.isSearching = false
             }
         }
     }
 
-    private func search(in folderURL: URL, query: String, fileManager: FileManager, allowedExtensions: Set<String>) -> [SearchResultGroup] {
+    private func search(in folderURL: URL, query: String, fileManager: FileManager, token: SearchCancellationToken) -> [SearchResultGroup] {
         guard let enumerator = fileManager.enumerator(
             at: folderURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
             return []
@@ -311,29 +323,39 @@ private final class SearchPanelViewModel: ObservableObject {
         var groups: [SearchResultGroup] = []
 
         for case let fileURL as URL in enumerator {
-            let ext = fileURL.pathExtension.lowercased()
-            guard allowedExtensions.contains(ext) else { continue }
+            guard !token.isCancelled else { break }
+            let values = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values?.isDirectory == true {
+                if ignoredDirectoryNames.contains(fileURL.lastPathComponent) {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
 
-            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+            guard MarkdownFileSupport.isEditableTextFile(fileURL) else { continue }
             guard values?.isRegularFile == true else { continue }
 
-            let results = searchFile(at: fileURL, query: query)
+            let results = searchFile(at: fileURL, query: query, token: token)
             if !results.isEmpty {
                 groups.append(SearchResultGroup(fileURL: fileURL, results: results))
+                if groups.count >= maxResultFiles {
+                    break
+                }
             }
         }
 
         return groups
     }
 
-    private func searchFile(at fileURL: URL, query: String) -> [SearchResultItem] {
-        guard let content = try? String(contentsOf: fileURL) else { return [] }
+    private func searchFile(at fileURL: URL, query: String, token: SearchCancellationToken) -> [SearchResultItem] {
+        guard let content = readTextFile(at: fileURL) else { return [] }
         let nsContent = content as NSString
         var results: [SearchResultItem] = []
         var lineNumber = 1
         var location = 0
 
         while location < nsContent.length {
+            guard !token.isCancelled, results.count < maxMatchesPerFile else { break }
             let lineRange = nsContent.lineRange(for: NSRange(location: location, length: 0))
             let lineText = nsContent.substring(with: lineRange)
                 .replacingOccurrences(of: "\r", with: "")
@@ -344,6 +366,7 @@ private final class SearchPanelViewModel: ObservableObject {
                 var searchLocation = 0
 
                 while searchLocation < nsLine.length {
+                    guard !token.isCancelled, results.count < maxMatchesPerFile else { break }
                     let range = nsLine.range(
                         of: query,
                         options: [.caseInsensitive, .diacriticInsensitive],
@@ -376,6 +399,15 @@ private final class SearchPanelViewModel: ObservableObject {
         return results
     }
 
+    private func readTextFile(at fileURL: URL) -> String? {
+        if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+            return content
+        }
+
+        var detectedEncoding = String.Encoding.utf8
+        return try? String(contentsOf: fileURL, usedEncoding: &detectedEncoding)
+    }
+
     private func makeSnippet(from line: String, matchRange: NSRange) -> (text: String, highlightRange: NSRange) {
         let nsLine = line as NSString
         let start = max(0, matchRange.location - 40)
@@ -393,5 +425,13 @@ private final class SearchPanelViewModel: ObservableObject {
         }
 
         return (text, highlightRange)
+    }
+}
+
+private final class SearchCancellationToken {
+    private(set) var isCancelled = false
+
+    func cancel() {
+        isCancelled = true
     }
 }

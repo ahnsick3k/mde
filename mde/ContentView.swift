@@ -151,10 +151,15 @@ struct ContentView: View {
 struct WindowAccessor: NSViewRepresentable {
     let appState: AppState
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator(appState: appState)
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
             appState.windowRef = view.window
+            view.window?.delegate = context.coordinator
         }
         return view
     }
@@ -162,10 +167,30 @@ struct WindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
             appState.windowRef = nsView.window
+            nsView.window?.delegate = context.coordinator
         }
     }
-}
 
-#Preview {
-    ContentView()
+    final class Coordinator: NSObject, NSWindowDelegate {
+        let appState: AppState
+        private var isClosingAfterSave = false
+
+        init(appState: AppState) {
+            self.appState = appState
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard !isClosingAfterSave else {
+                isClosingAfterSave = false
+                return true
+            }
+
+            appState.saveAllEditedTabs { [weak self, weak sender] success in
+                guard success, let self, let sender else { return }
+                self.isClosingAfterSave = true
+                sender.close()
+            }
+            return false
+        }
+    }
 }

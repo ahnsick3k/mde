@@ -1,5 +1,20 @@
 import Foundation
 
+enum MarkdownFileSupport {
+    static let markdownExtensions: Set<String> = [
+        "md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "rmd", "qmd"
+    ]
+    static let editableTextExtensions: Set<String> = markdownExtensions.union(["txt"])
+
+    static func isMarkdownFile(_ url: URL) -> Bool {
+        markdownExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    static func isEditableTextFile(_ url: URL) -> Bool {
+        editableTextExtensions.contains(url.pathExtension.lowercased())
+    }
+}
+
 struct FileItem: Identifiable, Hashable {
     let id: UUID
     let url: URL
@@ -17,13 +32,10 @@ struct FileItem: Identifiable, Hashable {
 
     var name: String { url.lastPathComponent }
 
-    var icon: String {
-        if isDirectory { return "folder.fill" }
-        switch url.pathExtension.lowercased() {
-        case "md", "markdown": return "doc.text"
-        case "txt": return "doc.plaintext"
-        default: return "doc"
-        }
+    var icon: HeroIconName {
+        if isDirectory { return .folder }
+        if MarkdownFileSupport.isMarkdownFile(url) { return .documentText }
+        return .document
     }
 
     func hash(into hasher: inout Hasher) {
