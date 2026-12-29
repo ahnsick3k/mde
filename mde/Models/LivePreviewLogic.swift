@@ -37,7 +37,9 @@ enum LivePreviewLogic {
         } else if let match = numberedRegex.firstMatch(in: line, options: [], range: fullRange) {
             prefixLength = match.range.length
             let indent = nsLine.substring(with: match.range(at: 1))
-            let number = Int(nsLine.substring(with: match.range(at: 2))) ?? 1
+            guard let number = Int(nsLine.substring(with: match.range(at: 2))), number < Int.max else {
+                return nil
+            }
             let delimiter = nsLine.substring(with: match.range(at: 3))
             nextPrefix = "\(indent)\(number + 1)\(delimiter) "
         } else if let match = bulletRegex.firstMatch(in: line, options: [], range: fullRange) {

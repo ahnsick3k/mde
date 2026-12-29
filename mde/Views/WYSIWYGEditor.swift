@@ -535,7 +535,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
 
         /// 비활성 줄의 ☐/☑ decoration 영역 클릭 시 체크 상태를 토글한다.
         /// 그 외 클릭은 false를 반환해 일반 텍스트 선택이 그대로 동작한다.
-        func handleMouseDown(_ event: NSEvent, in textView: TyporaTextView) -> Bool {
+        fileprivate func handleMouseDown(_ event: NSEvent, in textView: TyporaTextView) -> Bool {
             guard event.clickCount == 1,
                   event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
                   !textView.hasMarkedText(),
