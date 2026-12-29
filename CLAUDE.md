@@ -93,3 +93,5 @@
 ## 성공 기준
 
 이 가이드라인이 작동하면: diff에 불필요한 변경 없음, 과잉 설계로 인한 재작성 없음, 구현 전에 명확한 질문이 옴.
+
+<!-- CI rerun trigger: runner capacity cancellation, 2026-12-29 -->
