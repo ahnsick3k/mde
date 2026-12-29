@@ -360,8 +360,23 @@ class AppState: ObservableObject {
         }
     }
 
+    // Foundation may strip a UTF-8 BOM while decoding; keep it as U+FEFF in
+    // the content so saving writes the BOM back and disk comparisons agree.
+    private func decodePreservingBOM(_ data: Data, encoding: String.Encoding) -> String? {
+        guard var content = String(data: data, encoding: encoding) else { return nil }
+        if encoding == .utf8, data.starts(with: [0xEF, 0xBB, 0xBF]), !content.hasPrefix("\u{FEFF}") {
+            content = "\u{FEFF}" + content
+        }
+        return content
+    }
+
+    private func readDiskContent(at fileURL: URL, encoding: String.Encoding) -> String? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return decodePreservingBOM(data, encoding: encoding)
+    }
+
     private func readEditableTextFile(at fileURL: URL) throws -> (content: String, encoding: String.Encoding) {
-        if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+        if let content = readDiskContent(at: fileURL, encoding: .utf8) {
             return (content, .utf8)
         }
 
@@ -409,7 +424,7 @@ class AppState: ObservableObject {
               var session = sessions[tabID] else { return }
         let url = session.fileURL
         guard let data = try? Data(contentsOf: url),
-              let disk = String(data: data, encoding: session.encoding) else {
+              let disk = decodePreservingBOM(data, encoding: session.encoding) else {
             conflictFileURL = url
             return
         }
@@ -442,7 +457,7 @@ class AppState: ObservableObject {
     private func saveTab(_ tab: OpenTab) -> Bool {
         guard var session = sessions[tab.id] else { return false }
         session.localContent = tab.content
-        let disk = try? String(contentsOf: tab.file.url, encoding: session.encoding)
+        let disk = readDiskContent(at: tab.file.url, encoding: session.encoding)
         if !session.canSave(currentDiskContent: disk) {
             conflictFileURL = tab.file.url
             let alert = NSAlert()
@@ -470,7 +485,7 @@ class AppState: ObservableObject {
                 return false
             case .alertThirdButtonReturn:
                 guard let disk = disk,
-                      (try? String(contentsOf: tab.file.url, encoding: session.encoding)) == disk,
+                      readDiskContent(at: tab.file.url, encoding: session.encoding) == disk,
                       let idx = openTabs.firstIndex(where: { $0.id == tab.id }) else { return false }
                 session.baseContent = disk; session.localContent = disk; session.diskContent = disk
                 sessions[tab.id] = session
@@ -484,7 +499,7 @@ class AppState: ObservableObject {
         }
         do {
             // The conflict dialog may have been open while another writer changed the file.
-            let latestDisk = try? String(contentsOf: tab.file.url, encoding: session.encoding)
+            let latestDisk = readDiskContent(at: tab.file.url, encoding: session.encoding)
             guard latestDisk == disk else {
                 conflictFileURL = tab.file.url
                 externalChangeNotice = "\(tab.file.name) changed again. Save again to resolve it."
@@ -772,6 +787,9 @@ class AppState: ObservableObject {
     }
 
     private func activateTab(_ tab: OpenTab) {
+        // Callers may hold a stale value copy; the stored tab has the
+        // captured content and edited state.
+        let tab = openTabs.first(where: { $0.id == tab.id }) ?? tab
         activeTabId = tab.id
         selectedFile = tab.file
         setCurrentDocumentContent(tab.content, isEdited: tab.isEdited)

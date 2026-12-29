@@ -18,11 +18,13 @@ struct GitHeadProvider {
     }
 
     func content(for fileURL: URL) -> Data? {
-        let file = fileURL.standardizedFileURL
+        // git reports the canonical (symlink-resolved) root, e.g. /private/var
+        // for a file under /var, so resolve the file path the same way.
+        let file = fileURL.standardizedFileURL.resolvingSymlinksInPath()
         let directory = file.deletingLastPathComponent()
         guard let rootData = run(["rev-parse", "--show-toplevel"], directory: directory),
               let rootString = String(data: rootData, encoding: .utf8) else { return nil }
-        let root = URL(fileURLWithPath: rootString.trimmingCharacters(in: .newlines)).standardizedFileURL.path
+        let root = URL(fileURLWithPath: rootString.trimmingCharacters(in: .newlines)).standardizedFileURL.resolvingSymlinksInPath().path
         let prefix = root == "/" ? "/" : root + "/"
         guard file.path.hasPrefix(prefix) else { return nil }
         let relative = String(file.path.dropFirst(prefix.count))
