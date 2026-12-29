@@ -49,17 +49,37 @@ struct ReviewPanelView: View {
 
     // A value signature resets index-based state whenever the supplied changes change.
     private var changeSignature: [String] {
-        changes.map { change in
+        var signatures: [String] = []
+        signatures.reserveCapacity(changes.count)
+        for change in changes {
             let kind: String
             switch change.kind {
             case .added: kind = "+"
             case .deleted: kind = "-"
             case .modified: kind = "~"
             }
-            return [kind, change.old?.section ?? "", change.old?.text ?? "",
-                    change.new?.section ?? "", change.new?.text ?? ""]
-                .map { "\($0.utf8.count):\($0)" }.joined()
+            let parts: [String] = [
+                kind,
+                change.old?.section ?? "",
+                change.old?.text ?? "",
+                change.new?.section ?? "",
+                change.new?.text ?? ""
+            ]
+            var signature = ""
+            for part in parts {
+                signature += "\(part.utf8.count):\(part)"
+            }
+            signatures.append(signature)
         }
+        return signatures
+    }
+
+    private var confirmedCount: Int {
+        statuses.values.reduce(0) { $0 + ($1 == .confirmed ? 1 : 0) }
+    }
+
+    private var deferredCount: Int {
+        statuses.values.reduce(0) { $0 + ($1 == .deferred ? 1 : 0) }
     }
 
     private var sections: [(name: String, count: Int)] {
@@ -96,7 +116,7 @@ struct ReviewPanelView: View {
             }
             Divider()
             HStack {
-                Text("확인 \(statuses.values.filter { $0 == .confirmed }.count) · 보류 \(statuses.values.filter { $0 == .deferred }.count)")
+                Text("확인 \(confirmedCount) · 보류 \(deferredCount)")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
