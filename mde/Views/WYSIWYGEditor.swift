@@ -1,10 +1,12 @@
 import SwiftUI
 import AppKit
+import ImageIO
 
 private extension NSAttributedString.Key {
     static let mdeDecorationKind = NSAttributedString.Key("mdeDecorationKind")
     static let mdeDecorationLabel = NSAttributedString.Key("mdeDecorationLabel")
     static let mdeDecorationColor = NSAttributedString.Key("mdeDecorationColor")
+    static let mdeDecorationImage = NSAttributedString.Key("mdeDecorationImage")
 }
 
 private extension NSRange {
@@ -77,12 +79,33 @@ private final class TyporaLayoutManager: NSLayoutManager {
 
             let paragraphRange = nsText.paragraphRange(for: NSRange(location: charRange.location, length: 0))
             guard charRange.location == paragraphRange.location else { return }
-            guard let kind = textStorage.attribute(.mdeDecorationKind, at: paragraphRange.location, effectiveRange: nil) as? String,
-                  let color = textStorage.attribute(.mdeDecorationColor, at: paragraphRange.location, effectiveRange: nil) as? NSColor else {
+            guard let kind = textStorage.attribute(.mdeDecorationKind, at: paragraphRange.location, effectiveRange: nil) as? String else {
                 return
             }
+            let color = textStorage.attribute(.mdeDecorationColor, at: paragraphRange.location, effectiveRange: nil) as? NSColor
+                ?? .secondaryLabelColor
 
             switch kind {
+            case "image":
+                guard let image = textStorage.attribute(.mdeDecorationImage, at: paragraphRange.location, effectiveRange: nil) as? NSImage else {
+                    return
+                }
+                // 예약된 줄 높이(lineRect) 안에 aspect-fit. 창 크기 변경으로
+                // 예약 높이가 어긋나도 다음 줄을 덮지 않게 lineRect로 캡한다.
+                let displaySize = LivePreviewLogic.imageDisplaySize(
+                    imageSize: image.size,
+                    maxWidth: lineRect.width,
+                    maxHeight: lineRect.height
+                )
+                guard displaySize.width > 0, displaySize.height > 0 else { return }
+                let imageRect = NSRect(
+                    x: origin.x + lineRect.minX,
+                    y: origin.y + lineRect.minY,
+                    width: displaySize.width,
+                    height: displaySize.height
+                )
+                image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: color.alphaComponent)
+            
             case "marker":
                 let label = (textStorage.attribute(.mdeDecorationLabel, at: paragraphRange.location, effectiveRange: nil) as? String) ?? "•"
                 let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -119,8 +142,58 @@ private final class TyporaLayoutManager: NSLayoutManager {
     }
 }
 
+/// 단독 이미지 줄 렌더링용 캐시. 경로+수정시각 키, ImageIO 썸네일로
+/// 다운스케일해 큰 원본을 메모리에 올리지 않는다.
+private final class LivePreviewImageCache {
+    static let shared = LivePreviewImageCache()
+
+    private var cache: [String: NSImage] = [:]
+    private let maxThumbnailPixelSize = 1600
+    private let maxEntries = 32
+
+    func image(at url: URL) -> NSImage? {
+        let path = url.path
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else {
+            return nil
+        }
+        let key = "\(path)|\(modified.timeIntervalSince1970)"
+        if let cached = cache[key] {
+            return cached
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let image = NSImage(
+            cgImage: cgImage,
+            size: NSSize(width: cgImage.width, height: cgImage.height)
+        )
+        if cache.count >= maxEntries {
+            cache.removeAll()
+        }
+        cache[key] = image
+        return image
+    }
+}
+
 private final class TyporaTextView: NSTextView {
     override var acceptsFirstResponder: Bool { true }
+
+    /// true를 반환하면 클릭을 소비한 것으로 보고 기본 선택 동작을 하지 않는다.
+    /// (비활성 줄 체크박스 decoration 토글용)
+    var onMouseDown: ((NSEvent) -> Bool)?
+
+    override func mouseDown(with event: NSEvent) {
+        if onMouseDown?(event) == true {
+            return
+        }
+        super.mouseDown(with: event)
+    }
 }
 
 struct WYSIWYGStyleConfiguration: Equatable {
@@ -192,6 +265,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
         scrollView.drawsBackground = true
 
         context.coordinator.textView = textView
+        textView.onMouseDown = { [weak coordinator = context.coordinator, weak textView] event in
+            guard let coordinator, let textView else { return false }
+            return coordinator.handleMouseDown(event, in: textView)
+        }
         context.coordinator.lastStyleConfiguration = styleConfiguration
         context.coordinator.configureAppearance(of: scrollView, textView: textView)
         // Delay restyleAll until view is attached to window (appearance context available)
@@ -221,6 +298,10 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 scrollView.hasHorizontalScroller = !theme.wordWrap
             }
         }
+
+        // 한글 IME 조합 중에는 텍스트 교체/재스타일이 조합을 깨뜨리므로
+        // 조합이 끝난 뒤의 업데이트에서 반영한다.
+        guard !textView.hasMarkedText() else { return }
 
         var needsFullRestyle = coordinator.lastStyleConfiguration != styleConfiguration
 
@@ -279,11 +360,12 @@ struct WYSIWYGEditor: NSViewRepresentable {
          private let headingRegex = try! NSRegularExpression(pattern: "^(#{1,6})\\s+(.*)$")
         private let taskRegex = try! NSRegularExpression(pattern: "^(\\s*)([-+*])\\s+\\[( |x|X)\\]\\s+")
         private let bulletRegex = try! NSRegularExpression(pattern: "^(\\s*)([-+*])\\s+")
-        private let numberedRegex = try! NSRegularExpression(pattern: "^(\\s*)(\\d+\\.)\\s+")
+        private let numberedRegex = try! NSRegularExpression(pattern: "^(\\s*)(\\d+[.)])\\s+")
         private let quoteRegex = try! NSRegularExpression(pattern: "^(\\s{0,3})(>\\s?)+")
         private let hrRegex = try! NSRegularExpression(pattern: "^\\s{0,3}(([-*_])(?:\\s*\\2){2,})\\s*$")
         private let tableRowRegex = try! NSRegularExpression(pattern: "^\\|(.+)\\|\\s*$")
         private let tableSepRegex = try! NSRegularExpression(pattern: "^\\|[\\s:]*-{3,}[\\s:]*")
+        private let imageRegex = try! NSRegularExpression(pattern: "!\\[([^\\]]*)\\]\\(([^\\)]+)\\)")
         private let codeRegex = try! NSRegularExpression(pattern: "`([^`\\n]+)`")
         private let linkRegex = try! NSRegularExpression(pattern: "(?<!!)\\[([^\\]]+)\\]\\(([^\\)]+)\\)")
         private let strikeRegex = try! NSRegularExpression(pattern: "~~([^~\\n]+)~~")
@@ -345,6 +427,9 @@ struct WYSIWYGEditor: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView, !isProgrammaticChange else { return }
             parent.markdown = textView.string
 
+            // IME 조합 중 재스타일 금지. 조합 확정 시 textDidChange가 다시 와서 반영된다.
+            guard !textView.hasMarkedText() else { return }
+
             let currentLine = activeLineRange(in: textView)
             var targets: [NSRange] = [currentLine]
             if lastActiveLineRange.location != NSNotFound {
@@ -369,11 +454,149 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
+            guard let textView = notification.object as? NSTextView, !textView.hasMarkedText() else { return }
             let activeLine = activeLineRange(in: textView)
             guard !NSEqualRanges(activeLine, lastActiveLineRange) else { return }
             restyleParagraphs(in: textView, touching: [lastActiveLineRange, activeLine])
             syncFindState(in: textView)
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            // IME 조합 중 Enter/Tab은 조합 확정용이므로 기본 동작에 맡긴다.
+            guard !textView.hasMarkedText() else { return false }
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)):
+                return handleListContinuation(in: textView)
+            case #selector(NSResponder.insertTab(_:)):
+                return handleTableNavigation(in: textView, forward: true)
+            case #selector(NSResponder.insertBacktab(_:)):
+                return handleTableNavigation(in: textView, forward: false)
+            default:
+                return false
+            }
+        }
+
+        /// 리스트/체크박스/번호/인용 줄에서 Enter 시 다음 접두사를 자동 삽입하고,
+        /// 빈 항목에서는 접두사를 제거해 리스트를 종료한다.
+        private func handleListContinuation(in textView: NSTextView) -> Bool {
+            let selection = textView.selectedRange()
+            guard selection.length == 0 else { return false }
+            let nsText = textView.string as NSString
+            guard nsText.length > 0, selection.location <= nsText.length else { return false }
+
+            let probe = min(selection.location, nsText.length - 1)
+            let lineRange = nsText.lineRange(for: NSRange(location: probe, length: 0))
+            let visibleRange = trimmedVisibleRange(for: lineRange, in: nsText)
+            let caretOffset = selection.location - visibleRange.location
+            guard caretOffset >= 0, caretOffset <= visibleRange.length else { return false }
+
+            let lineText = nsText.substring(with: visibleRange)
+            guard let continuation = LivePreviewLogic.continuation(forLine: lineText, caretOffset: caretOffset) else {
+                return false
+            }
+
+            switch continuation {
+            case .insert(let text):
+                textView.insertText(text, replacementRange: selection)
+            case .exitList(let prefixLength):
+                let removeRange = NSRange(
+                    location: visibleRange.location,
+                    length: min(prefixLength, visibleRange.length)
+                )
+                textView.insertText("", replacementRange: removeRange)
+            }
+            return true
+        }
+
+        /// 표 안에서 Tab/Shift+Tab으로 셀 사이를 이동한다.
+        private func handleTableNavigation(in textView: NSTextView, forward: Bool) -> Bool {
+            let selection = textView.selectedRange()
+            guard let navigation = LivePreviewLogic.tableNavigation(
+                in: textView.string,
+                caret: selection.location,
+                forward: forward
+            ) else { return false }
+
+            switch navigation {
+            case .select(let range):
+                textView.setSelectedRange(range)
+                textView.scrollRangeToVisible(range)
+            case .appendRow(let insertAt, let rowText, let selectionInRow):
+                textView.insertText(rowText, replacementRange: NSRange(location: insertAt, length: 0))
+                let range = NSRange(
+                    location: insertAt + selectionInRow.location,
+                    length: selectionInRow.length
+                )
+                textView.setSelectedRange(range)
+                textView.scrollRangeToVisible(range)
+            }
+            return true
+        }
+
+        /// 비활성 줄의 ☐/☑ decoration 영역 클릭 시 체크 상태를 토글한다.
+        /// 그 외 클릭은 false를 반환해 일반 텍스트 선택이 그대로 동작한다.
+        func handleMouseDown(_ event: NSEvent, in textView: TyporaTextView) -> Bool {
+            guard event.clickCount == 1,
+                  event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+                  !textView.hasMarkedText(),
+                  let layoutManager = textView.layoutManager,
+                  let textContainer = textView.textContainer else { return false }
+
+            let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return false }
+
+            let pointInView = textView.convert(event.locationInWindow, from: nil)
+            let pointInContainer = NSPoint(
+                x: pointInView.x - textView.textContainerInset.width,
+                y: pointInView.y - textView.textContainerInset.height
+            )
+            var fraction: CGFloat = 0
+            let charIndex = layoutManager.characterIndex(
+                for: pointInContainer,
+                in: textContainer,
+                fractionOfDistanceBetweenInsertionPoints: &fraction
+            )
+            let safeIndex = min(max(charIndex, 0), nsText.length - 1)
+            let paragraphRange = nsText.paragraphRange(for: NSRange(location: safeIndex, length: 0))
+
+            // 활성 줄은 마커가 그대로 보이므로 토글 대상이 아니다.
+            let selection = textView.selectedRange()
+            let selectionProbe = NSRange(location: selection.location, length: max(selection.length, 1))
+            guard !paragraphRange.intersects(selectionProbe) else { return false }
+
+            let visibleRange = trimmedVisibleRange(for: paragraphRange, in: nsText)
+            guard visibleRange.length > 0 else { return false }
+            let lineText = nsText.substring(with: visibleRange)
+            guard let toggle = LivePreviewLogic.checkboxToggle(inLine: lineText) else { return false }
+
+            // 클릭이 이 줄의 세로 범위 안이고, 콘텐츠 시작점 왼쪽의
+            // 체크박스 decoration 영역(최대 36pt)인지 확인한다.
+            let contentCharIndex = min(
+                visibleRange.location + toggle.contentOffset,
+                visibleRange.location + visibleRange.length - 1
+            )
+            let contentGlyphIndex = layoutManager.glyphIndexForCharacter(at: contentCharIndex)
+            let lineRect = layoutManager.lineFragmentRect(forGlyphAt: contentGlyphIndex, effectiveRange: nil)
+            guard pointInContainer.y >= lineRect.minY, pointInContainer.y <= lineRect.maxY else { return false }
+
+            let contentX: CGFloat
+            if toggle.contentOffset < visibleRange.length {
+                contentX = layoutManager.boundingRect(
+                    forGlyphRange: NSRange(location: contentGlyphIndex, length: 1),
+                    in: textContainer
+                ).minX
+            } else {
+                contentX = lineRect.minX + 24
+            }
+            guard pointInContainer.x < contentX, pointInContainer.x >= contentX - 36 else { return false }
+
+            let replaceRange = NSRange(
+                location: visibleRange.location + toggle.range.location,
+                length: toggle.range.length
+            )
+            textView.window?.makeFirstResponder(textView)
+            textView.insertText(toggle.replacement, replacementRange: replaceRange)
+            return true
         }
 
         func syncFindState(in textView: NSTextView, forceRefresh: Bool = false) {
@@ -425,7 +648,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         func restyleAll(in textView: NSTextView) {
-            guard let storage = textView.textStorage else { return }
+            guard !textView.hasMarkedText(), let storage = textView.textStorage else { return }
             let nsText = textView.string as NSString
             guard nsText.length > 0 else { return }
 
@@ -447,7 +670,7 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         func restyleParagraphs(in textView: NSTextView, touching targetRanges: [NSRange]) {
-            guard let storage = textView.textStorage else { return }
+            guard !textView.hasMarkedText(), let storage = textView.textStorage else { return }
             let nsText = textView.string as NSString
             let paragraphs = paragraphRanges(in: nsText, touching: targetRanges)
             guard !paragraphs.isEmpty else {
@@ -469,8 +692,54 @@ struct WYSIWYGEditor: NSViewRepresentable {
         }
 
         func refreshTypingAttributes(in textView: NSTextView) {
+            guard !textView.hasMarkedText() else { return }
             textView.defaultParagraphStyle = baseParagraphStyle()
-            textView.typingAttributes = rawBaseAttributes(alpha: 1)
+            textView.typingAttributes = typingAttributesForActiveLine(in: textView)
+        }
+
+        /// 활성 줄 서식과 맞는 typingAttributes.
+        /// 제목 줄에서 새 글자가 작은 글씨로 들어갔다가 튀는 현상을 막는다.
+        /// 인라인 서식(굵게 등) 내부 타이핑까지는 추적하지 않는다.
+        private func typingAttributesForActiveLine(in textView: NSTextView) -> [NSAttributedString.Key: Any] {
+            let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return renderedBaseAttributes(alpha: 1) }
+
+            let lineRange = activeLineRange(in: textView)
+            let visibleRange = trimmedVisibleRange(for: lineRange, in: nsText)
+            guard visibleRange.length > 0 else { return renderedBaseAttributes(alpha: 1) }
+            let lineText = nsText.substring(with: visibleRange)
+            let caretOffset = textView.selectedRange().location - visibleRange.location
+
+            if let match = headingRegex.firstMatch(in: lineText, options: [], range: lineText.nsRange) {
+                let prefixLength = match.range(at: 1).length + 1
+                guard caretOffset >= prefixLength else { return markerTypingAttributes() }
+                var attributes = headingAttributes(level: match.range(at: 1).length, alpha: 1)
+                attributes[.paragraphStyle] = baseParagraphStyle()
+                return attributes
+            }
+            if let match = quoteRegex.firstMatch(in: lineText, options: [], range: lineText.nsRange) {
+                guard caretOffset >= match.range.length else { return markerTypingAttributes() }
+                return [
+                    .font: italicFont(from: renderedFont()),
+                    .foregroundColor: secondaryTextColor(1),
+                    .paragraphStyle: baseParagraphStyle()
+                ]
+            }
+            for regex in [taskRegex, numberedRegex, bulletRegex] {
+                if let match = regex.firstMatch(in: lineText, options: [], range: lineText.nsRange) {
+                    if caretOffset < match.range.length {
+                        return markerTypingAttributes()
+                    }
+                    break
+                }
+            }
+            return renderedBaseAttributes(alpha: 1)
+        }
+
+        private func markerTypingAttributes() -> [NSAttributedString.Key: Any] {
+            var attributes = markerAttributes(alpha: 1)
+            attributes[.paragraphStyle] = baseParagraphStyle()
+            return attributes
         }
 
         func applyFormatting(_ formatting: MarkdownFormatting, to textView: NSTextView) {
@@ -699,25 +968,27 @@ struct WYSIWYGEditor: NSViewRepresentable {
             let isActiveLine = paragraphRange.intersects(activeLine)
             let alpha: CGFloat = parent.focusMode && !paragraphRange.intersects(activeParagraph) ? 0.3 : 1
 
-            if isActiveLine {
-                storage.setAttributes(rawBaseAttributes(alpha: alpha), range: paragraphRange)
-                applyRawSyntaxTint(in: paragraphText, visibleRange: visibleRange, storage: storage, alpha: alpha)
-                return
-            }
-
+            // Live Preview: 활성 줄도 rendered 서식을 즉시 적용하고,
+            // 마커(#, **, -, > 등)만 옅게 표시한다. 비활성 줄은 마커를 숨기고
+            // decoration(불릿/체크박스/인용선)으로 대체한다.
             storage.setAttributes(renderedBaseAttributes(alpha: alpha), range: paragraphRange)
             guard visibleRange.length > 0 else { return }
 
             if hrRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
-                storage.addAttributes(hiddenMarkerAttributes(), range: visibleRange)
-                storage.addAttributes([
-                    .mdeDecorationKind: "hr",
-                    .mdeDecorationColor: ruleColor(alpha)
-                ], range: paragraphRange)
+                if isActiveLine {
+                    storage.addAttributes(markerAttributes(alpha: alpha), range: visibleRange)
+                } else {
+                    storage.addAttributes(hiddenMarkerAttributes(), range: visibleRange)
+                    storage.addAttributes([
+                        .mdeDecorationKind: "hr",
+                        .mdeDecorationColor: ruleColor(alpha)
+                    ], range: paragraphRange)
+                }
                 return
             }
 
-            // Table rows: use monospace font, color pipe characters
+            // Table rows: use monospace font, color pipe characters.
+            // 구분행은 옅게. 활성/비활성 동일하게 표시해 흔들림을 없앤다.
             if tableRowRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil ||
                tableSepRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
                 let tableFont = codeFont()
@@ -733,24 +1004,79 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     if nsParaText.character(at: i) == pipeValue {
                         let pipeRange = NSRange(location: visibleRange.location + i, length: 1)
                         storage.addAttributes([
-                            .foregroundColor: linkColor(alpha)
+                            .foregroundColor: isSeparator ? secondaryTextColor(alpha) : linkColor(alpha)
                         ], range: pipeRange)
                     }
                 }
                 return
             }
 
+            // 단독 이미지 줄: 로컬 파일이면 본문 문자열을 바꾸지 않고
+            // 줄 높이 예약 + 레이아웃 매니저 그리기로 렌더링한다.
+            // 원격 URL/파일 없음이면 아래 일반 스타일(alt 링크 + 경로 옅게)로 폴백.
+            if let standalone = LivePreviewLogic.standaloneImage(inLine: paragraphText),
+               let imageURL = LivePreviewLogic.localImageURL(path: standalone.path, baseURL: parent.baseURL),
+               let image = LivePreviewImageCache.shared.image(at: imageURL) {
+                let containerWidth = textView.textContainer?.size.width ?? 0
+                let availableWidth: CGFloat
+                if containerWidth > 0, containerWidth < 10000 {
+                    availableWidth = containerWidth
+                } else {
+                    availableWidth = max(textView.bounds.width - textView.textContainerInset.width * 2, 100)
+                }
+                let displaySize = LivePreviewLogic.imageDisplaySize(
+                    imageSize: image.size,
+                    maxWidth: availableWidth,
+                    maxHeight: 320
+                )
+                let font = renderedFont()
+                let textLineHeight = ceil(font.ascender - font.descender + font.leading)
+                    + parent.theme.editorLineSpacing
+                let reservedHeight = max(displaySize.height, textLineHeight)
+
+                let imageParagraphStyle = baseParagraphStyle()
+                imageParagraphStyle.minimumLineHeight = reservedHeight
+                storage.addAttributes([.paragraphStyle: imageParagraphStyle], range: paragraphRange)
+
+                if isActiveLine {
+                    // 활성 줄은 문법을 옅게 보여주고 이미지는 숨긴다.
+                    // minimumLineHeight에서 baseline 배분이 불확실해
+                    // 문법+이미지 동시 표시 시 겹침 위험이 있기 때문.
+                    // 높이는 그대로 유지해 화면 점프는 없다.
+                    storage.addAttributes(renderedTextAttributes(alpha: alpha), range: visibleRange)
+                    applyRenderedInlineStyling(
+                        in: paragraphText,
+                        visibleRange: visibleRange,
+                        contentRange: visibleRange,
+                        storage: storage,
+                        alpha: alpha,
+                        markersVisible: true,
+                        baseFont: renderedFont()
+                    )
+                } else {
+                    storage.addAttributes(hiddenMarkerAttributes(), range: visibleRange)
+                    storage.addAttributes([
+                        .mdeDecorationKind: "image",
+                        .mdeDecorationImage: image,
+                        // Focus Mode alpha를 그리기 fraction으로 전달
+                        .mdeDecorationColor: NSColor.black.withAlphaComponent(alpha)
+                    ], range: paragraphRange)
+                }
+                return
+            }
+
             var contentRange = visibleRange
             var contentAttributes = renderedTextAttributes(alpha: alpha)
-            var hiddenPrefixRanges: [NSRange] = []
+            var prefixRange: NSRange?
             var decorationKind: String?
             var decorationLabel: String?
             var decorationColor: NSColor?
+            var targetIndent: CGFloat = 0
             let paragraphStyle = baseParagraphStyle()
 
             if let match = headingRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
                 let prefixLength = min(match.range(at: 1).length + 1, visibleRange.length)
-                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                prefixRange = globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location)
                 contentRange = NSRange(
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
@@ -761,53 +1087,68 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     .substring(with: match.range(at: 3))
                     .lowercased() == "x"
                 let prefixLength = match.range.length
-                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                prefixRange = globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location)
                 contentRange = NSRange(
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
                 )
-                paragraphStyle.firstLineHeadIndent = 24
-                paragraphStyle.headIndent = 24
+                targetIndent = 24
                 decorationKind = "marker"
                 decorationLabel = checked ? "☑" : "☐"
                 decorationColor = secondaryTextColor(alpha)
+                if checked {
+                    contentAttributes[.foregroundColor] = secondaryTextColor(alpha)
+                    contentAttributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                    contentAttributes[.strikethroughColor] = secondaryTextColor(alpha)
+                }
             } else if let match = numberedRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
                 let prefixLength = match.range.length
-                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                prefixRange = globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location)
                 contentRange = NSRange(
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
                 )
-                paragraphStyle.firstLineHeadIndent = 28
-                paragraphStyle.headIndent = 28
+                targetIndent = 28
                 decorationKind = "marker"
                 decorationLabel = (paragraphText as NSString).substring(with: match.range(at: 2))
                 decorationColor = secondaryTextColor(alpha)
             } else if let match = bulletRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
                 let prefixLength = match.range.length
-                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                prefixRange = globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location)
                 contentRange = NSRange(
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
                 )
-                paragraphStyle.firstLineHeadIndent = 24
-                paragraphStyle.headIndent = 24
+                targetIndent = 24
                 decorationKind = "marker"
                 decorationLabel = "•"
                 decorationColor = secondaryTextColor(alpha)
             } else if let match = quoteRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
                 let prefixLength = match.range.length
-                hiddenPrefixRanges.append(globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location))
+                prefixRange = globalRange(NSRange(location: 0, length: prefixLength), offsetBy: visibleRange.location)
                 contentRange = NSRange(
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
                 )
-                paragraphStyle.firstLineHeadIndent = 20
-                paragraphStyle.headIndent = 20
+                targetIndent = 20
                 decorationKind = "quote"
                 decorationColor = secondaryTextColor(alpha)
                 contentAttributes[.font] = italicFont(from: renderedFont())
                 contentAttributes[.foregroundColor] = secondaryTextColor(alpha)
+            }
+
+            if targetIndent > 0 {
+                paragraphStyle.headIndent = targetIndent
+                if isActiveLine, let prefixRange {
+                    // 보이는 접두사 너비만큼 첫 줄 들여쓰기를 줄여
+                    // 콘텐츠 시작 위치가 비활성 때와 크게 어긋나지 않게 한다.
+                    let prefixText = nsText.substring(with: prefixRange)
+                    let prefixWidth = (prefixText as NSString)
+                        .size(withAttributes: [.font: renderedFont()]).width
+                    paragraphStyle.firstLineHeadIndent = max(0, targetIndent - prefixWidth)
+                } else {
+                    paragraphStyle.firstLineHeadIndent = targetIndent
+                }
             }
 
             storage.addAttributes([.paragraphStyle: paragraphStyle], range: paragraphRange)
@@ -818,13 +1159,19 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     visibleRange: visibleRange,
                     contentRange: contentRange,
                     storage: storage,
-                    alpha: alpha
+                    alpha: alpha,
+                    markersVisible: isActiveLine,
+                    baseFont: contentAttributes[.font] as? NSFont ?? renderedFont()
                 )
             }
-            for range in hiddenPrefixRanges where range.length > 0 {
-                storage.addAttributes(hiddenMarkerAttributes(), range: range)
+            if let prefixRange, prefixRange.length > 0 {
+                storage.addAttributes(
+                    isActiveLine ? markerAttributes(alpha: alpha) : hiddenMarkerAttributes(),
+                    range: prefixRange
+                )
             }
-            if let decorationKind, let decorationColor {
+            // 활성 줄에서는 마커가 직접 보이므로 decoration을 중복 표시하지 않는다.
+            if !isActiveLine, let decorationKind, let decorationColor {
                 var attributes: [NSAttributedString.Key: Any] = [
                     .mdeDecorationKind: decorationKind,
                     .mdeDecorationColor: decorationColor
@@ -836,12 +1183,17 @@ struct WYSIWYGEditor: NSViewRepresentable {
             }
         }
 
+        /// 인라인 서식 적용. markersVisible이면(활성 줄) 마커를 옅게 표시하고,
+        /// 아니면(비활성 줄) 숨긴다. 이미지는 위젯 없이 alt만 링크 스타일,
+        /// 나머지 기호/경로는 양쪽 모두 옅게 표시한다.
         private func applyRenderedInlineStyling(
             in paragraphText: String,
             visibleRange: NSRange,
             contentRange: NSRange,
             storage: NSTextStorage,
-            alpha: CGFloat
+            alpha: CGFloat,
+            markersVisible: Bool,
+            baseFont: NSFont
         ) {
             let contentLocalRange = NSRange(
                 location: contentRange.location - visibleRange.location,
@@ -849,14 +1201,30 @@ struct WYSIWYGEditor: NSViewRepresentable {
             )
             guard contentLocalRange.length > 0 else { return }
 
+            let markerAttrs = markersVisible ? markerAttributes(alpha: alpha) : hiddenMarkerAttributes()
             var protectedRanges: [NSRange] = []
+
+            applyMatches(regex: imageRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
+                let altRange = match.range(at: 1)
+                let opening = NSRange(location: match.range.location, length: 2)
+                let trailing = NSRange(location: altRange.upperBound, length: match.range.upperBound - altRange.upperBound)
+                let dimAttrs = markerAttributes(alpha: alpha)
+                storage.addAttributes(dimAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(dimAttrs, range: globalRange(trailing, offsetBy: visibleRange.location))
+                if altRange.length > 0 {
+                    storage.addAttributes(
+                        linkAttributes(alpha: alpha, font: baseFont),
+                        range: globalRange(altRange, offsetBy: visibleRange.location)
+                    )
+                }
+            }
 
             applyMatches(regex: codeRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
                 let inner = match.range(at: 1)
                 let opening = NSRange(location: match.range.location, length: 1)
                 let closing = NSRange(location: inner.upperBound, length: 1)
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(closing, offsetBy: visibleRange.location))
                 storage.addAttributes(codeAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
             }
 
@@ -864,87 +1232,47 @@ struct WYSIWYGEditor: NSViewRepresentable {
                 let textRange = match.range(at: 1)
                 let opening = NSRange(location: match.range.location, length: 1)
                 let trailing = NSRange(location: textRange.upperBound, length: match.range.upperBound - textRange.upperBound)
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(trailing, offsetBy: visibleRange.location))
-                storage.addAttributes(linkAttributes(alpha: alpha), range: globalRange(textRange, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(trailing, offsetBy: visibleRange.location))
+                storage.addAttributes(
+                    linkAttributes(alpha: alpha, font: baseFont),
+                    range: globalRange(textRange, offsetBy: visibleRange.location)
+                )
             }
 
             applyMatches(regex: strikeRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
                 let inner = match.range(at: 1)
                 let opening = NSRange(location: match.range.location, length: 2)
                 let closing = NSRange(location: inner.upperBound, length: 2)
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
-                storage.addAttributes(strikeAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(
+                    strikeAttributes(alpha: alpha, font: baseFont),
+                    range: globalRange(inner, offsetBy: visibleRange.location)
+                )
             }
 
             applyMatches(regex: boldRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
                 let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
                 let opening = NSRange(location: match.range.location, length: 2)
                 let closing = NSRange(location: inner.upperBound, length: 2)
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
-                storage.addAttributes(boldAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(closing, offsetBy: visibleRange.location))
+                storage.addAttributes(
+                    boldAttributes(alpha: alpha, font: baseFont),
+                    range: globalRange(inner, offsetBy: visibleRange.location)
+                )
             }
 
             applyMatches(regex: italicRegex, in: paragraphText, searchRange: contentLocalRange, ignoring: &protectedRanges) { match in
                 let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
                 let opening = NSRange(location: match.range.location, length: 1)
                 let closing = NSRange(location: inner.upperBound, length: 1)
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(opening, offsetBy: visibleRange.location))
-                storage.addAttributes(hiddenMarkerAttributes(), range: globalRange(closing, offsetBy: visibleRange.location))
-                storage.addAttributes(italicAttributes(alpha: alpha), range: globalRange(inner, offsetBy: visibleRange.location))
-            }
-        }
-
-        private func applyRawSyntaxTint(in paragraphText: String, visibleRange: NSRange, storage: NSTextStorage, alpha: CGFloat) {
-            let syntaxColor = secondarySyntaxColor(alpha)
-            var markerRanges: [NSRange] = []
-
-            if let heading = headingRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: 0, length: min(heading.range(at: 1).length + 1, visibleRange.length)))
-            }
-            if let task = taskRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: 0, length: min(task.range.length, visibleRange.length)))
-            } else if let numbered = numberedRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: 0, length: min(numbered.range.length, visibleRange.length)))
-            } else if let bullet = bulletRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: 0, length: min(bullet.range.length, visibleRange.length)))
-            } else if let quote = quoteRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: 0, length: min(quote.range.length, visibleRange.length)))
-            } else if hrRegex.firstMatch(in: paragraphText, options: [], range: paragraphText.nsRange) != nil {
-                markerRanges.append(NSRange(location: 0, length: visibleRange.length))
-            }
-
-            for match in codeRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                markerRanges.append(NSRange(location: match.range.location, length: 1))
-                markerRanges.append(NSRange(location: match.range.upperBound - 1, length: 1))
-            }
-            for match in linkRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                let textRange = match.range(at: 1)
-                markerRanges.append(NSRange(location: match.range.location, length: 1))
-                markerRanges.append(NSRange(location: textRange.upperBound, length: match.range.upperBound - textRange.upperBound))
-            }
-            for match in strikeRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                let inner = match.range(at: 1)
-                markerRanges.append(NSRange(location: match.range.location, length: 2))
-                markerRanges.append(NSRange(location: inner.upperBound, length: 2))
-            }
-            for match in boldRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
-                markerRanges.append(NSRange(location: match.range.location, length: 2))
-                markerRanges.append(NSRange(location: inner.upperBound, length: 2))
-            }
-            for match in italicRegex.matches(in: paragraphText, options: [], range: paragraphText.nsRange) {
-                let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
-                markerRanges.append(NSRange(location: match.range.location, length: 1))
-                markerRanges.append(NSRange(location: inner.upperBound, length: 1))
-            }
-
-            for markerRange in markerRanges where markerRange.length > 0 {
+                storage.addAttributes(markerAttrs, range: globalRange(opening, offsetBy: visibleRange.location))
+                storage.addAttributes(markerAttrs, range: globalRange(closing, offsetBy: visibleRange.location))
                 storage.addAttributes(
-                    [.foregroundColor: syntaxColor],
-                    range: globalRange(markerRange, offsetBy: visibleRange.location)
+                    italicAttributes(alpha: alpha, font: baseFont),
+                    range: globalRange(inner, offsetBy: visibleRange.location)
                 )
             }
         }
@@ -1016,12 +1344,6 @@ struct WYSIWYGEditor: NSViewRepresentable {
             return style
         }
 
-        private func rawFont() -> NSFont {
-            let size = parent.theme.editorFontSize * parent.zoomLevel
-            return NSFont(name: parent.theme.editorFontName, size: size)
-                ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-        }
-
         private func renderedFont() -> NSFont {
             let size = parent.theme.previewFontSize * parent.zoomLevel
             return NSFont(name: parent.theme.previewFontName, size: size)
@@ -1078,14 +1400,6 @@ struct WYSIWYGEditor: NSViewRepresentable {
             NSColor.mdeHex(parent.theme.accentColorHex).multipliedAlpha(alpha)
         }
 
-        private func rawBaseAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
-            [
-                .font: rawFont(),
-                .foregroundColor: editorTextColor(alpha),
-                .paragraphStyle: baseParagraphStyle()
-            ]
-        }
-
         private func renderedBaseAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
             [
                 .font: renderedFont(),
@@ -1117,23 +1431,23 @@ struct WYSIWYGEditor: NSViewRepresentable {
             ]
         }
 
-        private func boldAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+        private func boldAttributes(alpha: CGFloat, font: NSFont) -> [NSAttributedString.Key: Any] {
             [
-                .font: boldFont(from: renderedFont()),
+                .font: boldFont(from: font),
                 .foregroundColor: editorTextColor(alpha)
             ]
         }
 
-        private func italicAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+        private func italicAttributes(alpha: CGFloat, font: NSFont) -> [NSAttributedString.Key: Any] {
             [
-                .font: italicFont(from: renderedFont()),
+                .font: italicFont(from: font),
                 .foregroundColor: editorTextColor(alpha)
             ]
         }
 
-        private func strikeAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+        private func strikeAttributes(alpha: CGFloat, font: NSFont) -> [NSAttributedString.Key: Any] {
             [
-                .font: renderedFont(),
+                .font: font,
                 .foregroundColor: editorTextColor(alpha),
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                 .strikethroughColor: editorTextColor(alpha)
@@ -1148,11 +1462,19 @@ struct WYSIWYGEditor: NSViewRepresentable {
             ]
         }
 
-        private func linkAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+        private func linkAttributes(alpha: CGFloat, font: NSFont) -> [NSAttributedString.Key: Any] {
             [
-                .font: renderedFont(),
+                .font: font,
                 .foregroundColor: linkColor(alpha),
                 .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]
+        }
+
+        /// 활성 줄에서 마커를 옅게 표시할 때 쓰는 속성
+        private func markerAttributes(alpha: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: renderedFont(),
+                .foregroundColor: secondarySyntaxColor(alpha)
             ]
         }
 

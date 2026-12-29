@@ -67,7 +67,7 @@
 
 ### 마크다운 에디터 핵심 동작
 
-- **Edit 모드:** 라이브 WYSIWYG. 커서가 있는 줄만 서식 문법 표시, 나머지는 숨김 (font size 0.1 + color clear)
+- **Edit 모드:** Live Preview (Obsidian식). 활성 줄도 서식 즉시 적용 + 마커(#, **, -, > 등)만 옅게 표시, 비활성 줄은 마커 숨김(font size 0.1 + color clear) + decoration(불릿/체크박스/인용선). 한글 IME 조합 중 재스타일 금지. 리스트/인용 Enter 연속(빈 항목 Enter 시 종료), 비활성 체크박스 클릭 토글, 표는 모노스페이스 + Tab 셀 이동(마지막 셀 Tab 시 새 행), 이미지는 인라인이면 alt만 링크 스타일·경로는 옅게, 단독 줄 로컬 파일이면 NSTextAttachment 없이 줄 높이 예약 + 레이아웃 매니저 그리기로 렌더(최대 높이 320pt, 활성 줄은 문법 표시+높이 유지, 원격 URL은 문법 표시 유지). 순수 로직은 `Models/LivePreviewLogic.swift`
 - **Code 모드:** 원시 텍스트 편집
 - **Split 모드:** 코드 편집과 렌더링 미리보기
 - **탐색:** Quick Open (⌘P), 워크스페이스 검색 (⌘⇧F), 문서 검색/치환 (⌘F / ⌘⌥F), Outline
