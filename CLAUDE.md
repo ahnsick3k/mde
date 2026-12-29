@@ -12,21 +12,15 @@
 
 ## 아키텍처
 
-```
-mde/
-├── mdeApp.swift          # @main, WindowGroup, Commands
-├── ContentView.swift     # NavigationSplitView (Sidebar + Detail)
-├── Models/
-│   ├── AppState.swift    # ObservableObject (전역 상태)
-│   ├── FileItem.swift    # 파일 트리 모델
-│   └── Theme.swift       # 테마 설정 + 저장
-├── Views/
-│   ├── SidebarView.swift     # 멀티 워크스페이스 아코디언 사이드바
-│   ├── LiveEditorView.swift  # 에디터 (Edit/Code 모드 + 플로팅 메뉴)
-│   └── SettingsView.swift    # 설정 화면
-└── Resources/
-    └── Info.plist
-```
+- `mdeApp.swift`: 진입점과 메뉴 명령, `ContentView.swift`: 레이아웃과 명령 연결
+- `Models/AppState.swift`: 공유 상태 및 파일·탭·검색·저장 관리
+- `Models/FileItem.swift`, `InlineMarkdown.swift`, `Theme.swift`: 파일 트리, 인라인 마크다운, 테마
+- `Views/LiveEditorView.swift`, `WYSIWYGEditor.swift`: Edit, Code, Split 편집기
+- `Views/QuickOpenView.swift`, `SearchPanelView.swift`, `FindReplaceView.swift`: 빠른 열기와 검색/치환
+- `Views/OutlineView.swift`, `ExportService.swift`: 헤딩 탐색과 PDF/HTML 내보내기
+- `Views/SidebarView.swift`, `SettingsView.swift`, `StatusBarView.swift`: 탐색과 설정 및 상태 표시
+
+외부 변경 감지와 Review는 개발 중이다.
 
 ## 핵심 규칙
 
@@ -74,7 +68,10 @@ mde/
 ### 마크다운 에디터 핵심 동작
 
 - **Edit 모드:** 라이브 WYSIWYG. 커서가 있는 줄만 서식 문법 표시, 나머지는 숨김 (font size 0.1 + color clear)
-- **Code 모드:** 원시 텍스트, 모노스페이스, 서식 없음
+- **Code 모드:** 원시 텍스트 편집
+- **Split 모드:** 코드 편집과 렌더링 미리보기
+- **탐색:** Quick Open (⌘P), 워크스페이스 검색 (⌘⇧F), 문서 검색/치환 (⌘F / ⌘⌥F), Outline
+- **기타:** PDF/HTML Export, Focus Mode (⌘⇧M)
 - **플로팅 삽입 메뉴:** 빈 줄에서 + 버튼 → 확장 시 X로 전환
 
 ### 파일 관리
@@ -87,12 +84,11 @@ mde/
 ## 빌드 & 테스트
 
 ```bash
-cd /Users/lt-025/Library/Mobile\ Documents/com~apple~CloudDocs/mde
-xcodegen generate
-open mde.xcodeproj
-# Xcode에서 빌드 (Cmd+B) 또는:
-# xcodebuild -scheme mde -destination 'platform=macOS' build
+./scripts/build.sh
+./scripts/test.sh
 ```
+
+서명과 공증 절차는 [README.md](README.md)를 참고한다.
 
 ## 성공 기준
 
