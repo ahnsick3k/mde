@@ -110,8 +110,10 @@ private final class TyporaLayoutManager: NSLayoutManager {
                 // 글리프(☐/☑)는 작아서 누르기 어려우므로 SF Symbol 아이콘으로 크게 그린다.
                 let checked = (textStorage.attribute(.mdeDecorationLabel, at: paragraphRange.location, effectiveRange: nil) as? String) == "checked"
                 let symbolName = checked ? "checkmark.square.fill" : "square"
+                // paletteColors 단일 색은 모든 레이어를 같은 색으로 채워
+                // 빈 사각형이 꽉 차고 체크가 사라진다. 계층 색으로 레이어를 살린다.
                 let configuration = NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-                    .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+                    .applying(NSImage.SymbolConfiguration(hierarchicalColor: color))
                 if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
                     .withSymbolConfiguration(configuration) {
                     let rect = NSRect(
