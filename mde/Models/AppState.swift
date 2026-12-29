@@ -134,10 +134,15 @@ class AppState: ObservableObject {
     @Published var selectedFile: FileItem?
     @Published var currentContent: String = ""
     @Published var isEdited: Bool = false
+    @Published var externalChangeNotice: String?
+    @Published var conflictFileURL: URL?
+    @Published var showReview = false
+    @Published var reviewBaselineKind: String?
 
     // MARK: - Tabs
     @Published var openTabs: [OpenTab] = [] {
         didSet {
+            reconcileSessions()
             guard !isLoadingPersistedState else { return }
             persistTabSessionIfNeeded()
         }
@@ -245,6 +250,12 @@ class AppState: ObservableObject {
         }
     }
 
+    private var sessions: [UUID: DocumentSession] = [:]
+    private var watchers: [UUID: FileWatcher] = [:]
+    private var savedHashes: [UUID: String] = [:]
+    private let recoveryHistory = RecoveryHistory()
+    private let reviewBaseline = ReviewBaseline()
+    private let gitHeadProvider = GitHeadProvider()
     private var cancellables = Set<AnyCancellable>()
     private let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Documents/mde-notes")
@@ -287,7 +298,7 @@ class AppState: ObservableObject {
             .dropFirst()
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] content in
-                guard let self = self else { return }
+                guard let self = self, self.currentContent == content else { return }
                 if self.pendingProgrammaticContentSnapshot == content {
                     self.pendingProgrammaticContentSnapshot = nil
                     return
@@ -359,20 +370,138 @@ class AppState: ObservableObject {
         return (content, detectedEncoding)
     }
 
-    private func writeTabContent(_ tab: OpenTab) throws {
-        try writeContentWithBackup(tab.content, to: tab.file.url, encoding: tab.encoding)
+    private func reconcileSessions() {
+        let ids = Set(openTabs.map { $0.id })
+        for id in Array(sessions.keys) where !ids.contains(id) {
+            watchers.removeValue(forKey: id)?.stop()
+            sessions.removeValue(forKey: id)
+            savedHashes.removeValue(forKey: id)
+        }
+        for tab in openTabs {
+            if let existing = sessions[tab.id], existing.fileURL == tab.file.url {
+                sessions[tab.id]?.localContent = tab.content
+                continue
+            }
+            let previous = sessions[tab.id]
+            watchers.removeValue(forKey: tab.id)?.stop()
+            sessions[tab.id] = DocumentSession(fileURL: tab.file.url,
+                baseContent: previous?.baseContent ?? tab.content, localContent: tab.content,
+                diskContent: previous?.diskContent ?? tab.content, encoding: tab.encoding)
+            if previous == nil {
+                do { try reviewBaseline.update(tab.content, for: tab.file.url, kind: .lastOpened) }
+                catch { NSLog("Review baseline: %@", error.localizedDescription) }
+            }
+            let id = tab.id
+            let watcher = FileWatcher(url: tab.file.url) { [weak self] in
+                DispatchQueue.main.async { self?.handleExternalChange(tabID: id) }
+            }
+            watchers[id] = watcher
+            watcher.start()
+        }
+    }
+
+    private var editorHasMarkedText: Bool {
+        (windowRef?.firstResponder as? NSTextView)?.hasMarkedText() == true
+    }
+
+    private func handleExternalChange(tabID: UUID) {
+        guard let index = openTabs.firstIndex(where: { $0.id == tabID }),
+              var session = sessions[tabID] else { return }
+        let url = session.fileURL
+        guard let data = try? Data(contentsOf: url),
+              let disk = String(data: data, encoding: session.encoding) else {
+            conflictFileURL = url
+            return
+        }
+        if FileWatcher.isOwnSave(diskData: data, savedHash: savedHashes[tabID]) {
+            savedHashes.removeValue(forKey: tabID)
+            return
+        }
+        savedHashes.removeValue(forKey: tabID)
+        guard disk != session.baseContent else { return }
+        let local = activeTabId == tabID ? currentContent : openTabs[index].content
+        session.localContent = local
+        session.diskContent = disk
+        sessions[tabID] = session
+        if local != session.baseContent || openTabs[index].isEdited ||
+            (activeTabId == tabID && (isEdited || editorHasMarkedText)) {
+            conflictFileURL = url
+            return
+        }
+        session.baseContent = disk
+        session.localContent = disk
+        sessions[tabID] = session
+        openTabs[index].content = disk
+        openTabs[index].isEdited = false
+        if activeTabId == tabID { setCurrentDocumentContent(disk, isEdited: false) }
+        if conflictFileURL == url { conflictFileURL = nil }
+        externalChangeNotice = "\(url.lastPathComponent) was updated from disk."
     }
 
     @discardableResult
     private func saveTab(_ tab: OpenTab) -> Bool {
+        guard var session = sessions[tab.id] else { return false }
+        session.localContent = tab.content
+        let disk = try? String(contentsOf: tab.file.url, encoding: session.encoding)
+        if !session.canSave(currentDiskContent: disk) {
+            conflictFileURL = tab.file.url
+            let alert = NSAlert()
+            alert.messageText = "File changed on disk"
+            alert.informativeText = "Choose how to resolve the changes to \(tab.file.name)."
+            alert.addButton(withTitle: "Compare")
+            alert.addButton(withTitle: "Save a Copy")
+            alert.addButton(withTitle: "Use Disk Version")
+            alert.addButton(withTitle: "Overwrite")
+            alert.addButton(withTitle: "Cancel")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                let comparison = NSAlert()
+                comparison.messageText = "Disk and local changes"
+                comparison.informativeText = disk.map { "Disk:\n\($0)\n\nLocal:\n\(tab.content)" } ?? "The disk version cannot be read."
+                comparison.runModal()
+                return false
+            case .alertSecondButtonReturn:
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = tab.file.name
+                guard panel.runModal() == .OK, let url = panel.url,
+                      url.standardizedFileURL != tab.file.url.standardizedFileURL else { return false }
+                do { try tab.content.write(to: url, atomically: true, encoding: session.encoding) }
+                catch { showErrorAlert(title: "Save Copy Failed", error: error) }
+                return false
+            case .alertThirdButtonReturn:
+                guard let disk = disk,
+                      (try? String(contentsOf: tab.file.url, encoding: session.encoding)) == disk,
+                      let idx = openTabs.firstIndex(where: { $0.id == tab.id }) else { return false }
+                session.baseContent = disk; session.localContent = disk; session.diskContent = disk
+                sessions[tab.id] = session
+                openTabs[idx].content = disk; openTabs[idx].isEdited = false
+                if activeTabId == tab.id { setCurrentDocumentContent(disk, isEdited: false) }
+                conflictFileURL = nil
+                return true
+            case NSApplication.ModalResponse(rawValue: 1003): break
+            default: return false
+            }
+        }
         do {
-            try writeTabContent(tab)
+            // The conflict dialog may have been open while another writer changed the file.
+            let latestDisk = try? String(contentsOf: tab.file.url, encoding: session.encoding)
+            guard latestDisk == disk else {
+                conflictFileURL = tab.file.url
+                externalChangeNotice = "\(tab.file.name) changed again. Save again to resolve it."
+                return false
+            }
+            // Record the actual pre-save version before replacing it.
+            if let disk = latestDisk { try recoveryHistory.save(disk, for: tab.file.url) }
+            try writeContentWithBackup(tab.content, to: tab.file.url, encoding: session.encoding)
+            if let data = tab.content.data(using: session.encoding) { savedHashes[tab.id] = DocumentSession.hash(data) }
+            session.baseContent = tab.content; session.localContent = tab.content; session.diskContent = tab.content
+            sessions[tab.id] = session
             if let idx = openTabs.firstIndex(where: { $0.id == tab.id }) {
+                openTabs[idx].content = tab.content
                 openTabs[idx].isEdited = false
             }
-            if activeTabId == tab.id {
-                setCurrentDocumentContent(tab.content, isEdited: false)
-            }
+            if activeTabId == tab.id { setCurrentDocumentContent(tab.content, isEdited: false) }
+            if conflictFileURL == tab.file.url { conflictFileURL = nil }
             return true
         } catch {
             showErrorAlert(title: "Save Failed", error: error)
@@ -381,22 +510,88 @@ class AppState: ObservableObject {
     }
 
     private func saveActiveTabContent(_ content: String, file: FileItem, activeTabIdAtSave: UUID?) -> Bool {
-        let encoding = openTabs.first(where: { $0.id == activeTabIdAtSave })?.encoding ?? .utf8
-        do {
-            try writeContentWithBackup(content, to: file.url, encoding: encoding)
-            if selectedFile?.url == file.url {
-                setCurrentDocumentContent(content, isEdited: false)
+        guard var tab = openTabs.first(where: { $0.id == activeTabIdAtSave && $0.file.url == file.url }) else { return false }
+        tab.content = content
+        return saveTab(tab)
+    }
+
+    func reviewChanges(for fileURL: URL) -> (baselineKind: String?, changes: [ParagraphDiff.Change]) {
+        guard let tab = openTabs.first(where: { $0.file.url == fileURL }) else { return (nil, []) }
+        let content = tab.id == activeTabId ? currentContent : tab.content
+        for kind in [ReviewBaseline.Kind.lastReviewed, .lastOpened] {
+            if let snapshot = try? reviewBaseline.load(for: fileURL, kind: kind) {
+                return (kind.rawValue, ParagraphDiff.compare(old: snapshot.content, new: content))
             }
-            if let idx = openTabs.firstIndex(where: { $0.id == activeTabIdAtSave }) {
-                openTabs[idx].content = content
-                openTabs[idx].isEdited = false
-                openTabs[idx].encoding = encoding
-            }
-            return true
-        } catch {
-            showErrorAlert(title: "Save Failed", error: error)
-            return false
         }
+        if let data = gitHeadProvider.content(for: fileURL), let baseline = String(data: data, encoding: tab.encoding) {
+            return (ReviewBaseline.Kind.gitHead.rawValue, ParagraphDiff.compare(old: baseline, new: content))
+        }
+        return (nil, [])
+    }
+
+    func markReviewed() {
+        guard let url = selectedFile?.url else { return }
+        syncEditorContent { [weak self] content in
+            guard let self = self else { return }
+            do {
+                try self.reviewBaseline.update(content, for: url, kind: .lastReviewed)
+                self.reviewBaselineKind = ReviewBaseline.Kind.lastReviewed.rawValue
+            } catch { self.showErrorAlert(title: "Review Failed", error: error) }
+        }
+    }
+
+    func restoreParagraph(_ change: ParagraphDiff.Change) {
+        guard let new = change.new?.text else {
+            // A deleted block has no current range. Insert only when a unique
+            // neighboring baseline block gives an unambiguous anchor.
+            guard let old = change.old, let url = selectedFile?.url else { return }
+            let baseline: String?
+            if let snapshot = try? reviewBaseline.load(for: url, kind: .lastReviewed) { baseline = snapshot.content }
+            else if let snapshot = try? reviewBaseline.load(for: url, kind: .lastOpened) { baseline = snapshot.content }
+            else if let data = gitHeadProvider.content(for: url), let tab = openTabs.first(where: { $0.file.url == url }) { baseline = String(data: data, encoding: tab.encoding) }
+            else { baseline = nil }
+            guard let baseline = baseline else { return }
+            let blocks = ParagraphDiff.blocks(baseline)
+            let matches = blocks.indices.filter { blocks[$0] == old }
+            guard matches.count == 1, let index = matches.first else { return }
+            let text = currentContent as NSString
+            let currentBlocks = ParagraphDiff.blocks(currentContent)
+            func uniqueRange(_ block: ParagraphDiff.Block) -> NSRange? {
+                guard currentBlocks.filter({ $0 == block }).count == 1 else { return nil }
+                let range = text.range(of: block.text)
+                guard range.location != NSNotFound,
+                      text.range(of: block.text, options: [], range: NSRange(location: range.upperBound, length: text.length - range.upperBound)).location == NSNotFound else { return nil }
+                return range
+            }
+            if index + 1 < blocks.count, let range = uniqueRange(blocks[index + 1]) {
+                replaceContentWithUndo(text.replacingCharacters(in: NSRange(location: range.location, length: 0), with: old.text + "\n\n"))
+            } else if index > 0, let range = uniqueRange(blocks[index - 1]) {
+                replaceContentWithUndo(text.replacingCharacters(in: NSRange(location: range.upperBound, length: 0), with: "\n\n" + old.text))
+            } else if blocks.count == 1 && currentContent.isEmpty {
+                replaceContentWithUndo(old.text)
+            }
+            return
+        }
+        let text = currentContent as NSString
+        let range = text.range(of: new)
+        guard range.location != NSNotFound,
+              text.range(of: new, options: [], range: NSRange(location: range.upperBound, length: text.length - range.upperBound)).location == NSNotFound,
+              ParagraphDiff.blocks(currentContent).contains(where: { $0 == change.new }) else { return }
+        let restored = text.replacingCharacters(in: range, with: change.old?.text ?? "")
+        replaceContentWithUndo(restored)
+    }
+
+    private func replaceContentWithUndo(_ content: String) {
+        let previous = currentContent
+        let tabID = activeTabId
+        windowRef?.undoManager?.registerUndo(withTarget: self) { target in
+            guard target.activeTabId == tabID else { return }
+            target.replaceContentWithUndo(previous)
+        }
+        windowRef?.undoManager?.setActionName("Restore Paragraph")
+        currentContent = content
+        isEdited = true
+        captureActiveTabState(markEdited: true)
     }
 
     func saveAllEditedTabs(completion: @escaping (Bool) -> Void) {
@@ -405,7 +600,7 @@ class AppState: ObservableObject {
             self.captureActiveTabState()
             if let idx = self.openTabs.firstIndex(where: { $0.id == self.activeTabId }) {
                 self.openTabs[idx].content = syncedContent
-                self.openTabs[idx].isEdited = self.isEdited
+                self.openTabs[idx].isEdited = self.isEdited || syncedContent != self.sessions[self.openTabs[idx].id]?.baseContent
             }
 
             for tab in self.openTabs where tab.isEdited {
@@ -573,7 +768,7 @@ class AppState: ObservableObject {
     private func captureActiveTabState(markEdited: Bool? = nil) {
         guard let idx = openTabs.firstIndex(where: { $0.id == activeTabId }) else { return }
         openTabs[idx].content = currentContent
-        openTabs[idx].isEdited = markEdited ?? isEdited
+        openTabs[idx].isEdited = markEdited ?? (isEdited || currentContent != sessions[openTabs[idx].id]?.baseContent)
     }
 
     private func activateTab(_ tab: OpenTab) {
@@ -584,7 +779,7 @@ class AppState: ObservableObject {
 
     private func prepareForDocumentTransition(_ completion: @escaping () -> Void) {
         captureActiveTabState()
-        guard autoSaveOnSwitch, isEdited else {
+        guard autoSaveOnSwitch, openTabs.first(where: { $0.id == activeTabId })?.isEdited == true else {
             completion()
             return
         }
@@ -833,11 +1028,10 @@ class AppState: ObservableObject {
         var updatedTab = tab
         if tab.id == activeTabId, let synchronizedContent {
             updatedTab.content = synchronizedContent
-            updatedTab.isEdited = isEdited
+            updatedTab.isEdited = isEdited || synchronizedContent != sessions[tab.id]?.baseContent
         }
 
         if updatedTab.isEdited {
-            let contentToSave = updatedTab.content
             if confirmCloseEditedTab {
                 let alert = NSAlert()
                 alert.messageText = "Close edited tab?"
@@ -847,24 +1041,12 @@ class AppState: ObservableObject {
                 alert.addButton(withTitle: "Cancel")
                 switch alert.runModal() {
                 case .alertFirstButtonReturn:
-                    do {
-                        try writeContentWithBackup(contentToSave, to: updatedTab.file.url, encoding: updatedTab.encoding)
-                    } catch {
-                        showErrorAlert(title: "Save Failed", error: error)
-                        return
-                    }
-                case .alertSecondButtonReturn:
-                    break
-                default:
-                    return
+                    guard saveTab(updatedTab) else { return }
+                case .alertSecondButtonReturn: break
+                default: return
                 }
             } else {
-                do {
-                    try writeContentWithBackup(contentToSave, to: updatedTab.file.url, encoding: updatedTab.encoding)
-                } catch {
-                    showErrorAlert(title: "Save Failed", error: error)
-                    return
-                }
+                guard saveTab(updatedTab) else { return }
             }
         }
 

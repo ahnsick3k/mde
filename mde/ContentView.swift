@@ -17,7 +17,33 @@ struct ContentView: View {
                 SidebarView()
                     .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 300)
             } detail: {
-                LiveEditorView()
+                VStack(spacing: 0) {
+                    if let notice = appState.externalChangeNotice {
+                        HStack {
+                            Text(notice)
+                            Spacer()
+                            Button("Dismiss") { appState.externalChangeNotice = nil }
+                        }.padding(8)
+                    }
+                    if let url = appState.conflictFileURL {
+                        HStack {
+                            Text("Disk changes need attention: \(url.lastPathComponent)")
+                            Spacer()
+                        }.padding(8)
+                    }
+                    if appState.selectedFile?.isDirectory == false {
+                        HStack {
+                            Spacer()
+                            Button(appState.showReview ? "Hide Review" : "Review") {
+                                appState.showReview.toggle()
+                            }
+                        }.padding(8)
+                    }
+                    if appState.showReview, let url = appState.selectedFile?.url {
+                        ReviewPanel(fileURL: url)
+                    }
+                    LiveEditorView()
+                }
             }
             .navigationSplitViewStyle(.balanced)
 
@@ -192,5 +218,24 @@ struct WindowAccessor: NSViewRepresentable {
             }
             return false
         }
+    }
+}
+
+private struct ReviewPanel: View {
+    @EnvironmentObject private var appState: AppState
+    let fileURL: URL
+
+    var body: some View {
+        let result = appState.reviewChanges(for: fileURL)
+        ReviewPanelView(
+            changes: result.changes,
+            baselineLabel: result.baselineKind ?? "No baseline",
+            onRestore: { appState.restoreParagraph($0) },
+            onComplete: { appState.markReviewed() },
+            onClose: { appState.showReview = false }
+        )
+        .frame(maxHeight: 320)
+        .onAppear { appState.reviewBaselineKind = result.baselineKind }
+        .onChange(of: fileURL) { _ in appState.reviewBaselineKind = appState.reviewChanges(for: fileURL).baselineKind }
     }
 }

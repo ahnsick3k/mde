@@ -79,11 +79,14 @@ enum ExportService {
     }
 
     private static func makeRenderedPage(markdown: String, theme: Theme, isDark: Bool) async throws -> RenderedPage {
+        let html = renderBody(markdown)
         let renderer = HiddenRenderer(width: documentWidth(for: theme))
-        try await renderer.loadHTMLString(renderShellHTML(theme: theme, isDark: isDark))
-        let markdownJSON = try jsonStringLiteral(markdown)
-        let html: String = try await renderer.evaluateJavaScript("renderForExport(\(markdownJSON))")
+        try await renderer.loadHTMLString(staticHTMLDocument(renderedHTML: html, theme: theme, isDark: isDark))
         return RenderedPage(renderer: renderer, html: html)
+    }
+
+    static func renderBody(_ markdown: String) -> String {
+        MarkdownHTMLRenderer.render(markdown)
     }
 
     private static func documentWidth(for theme: Theme) -> CGFloat {
@@ -101,30 +104,6 @@ enum ExportService {
         </head>
         <body>
             <div id=\"editor\">\(renderedHTML)</div>
-        </body>
-        </html>
-        """
-    }
-
-    private static func renderShellHTML(theme: Theme, isDark: Bool) -> String {
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset=\"utf-8\">
-            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-            \(styleBlock(theme: theme, isDark: isDark))
-        </head>
-        <body>
-            <div id=\"editor\"></div>
-            <script>
-                const editor = document.getElementById('editor');
-                \(markdownParserScript)
-                function renderForExport(markdown) {
-                    editor.innerHTML = parseMarkdown(markdown || '');
-                    return editor.innerHTML;
-                }
-            </script>
         </body>
         </html>
         """
@@ -254,192 +233,7 @@ enum ExportService {
         """
     }
 
-    private static let markdownParserScript = #"""
-        const escapeHtml = (str) => String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/\"/g, '&quot;')
-            .replace(/'/g, '&#39;');
 
-        function applyInlineFormatting(text) {
-            let html = escapeHtml(text);
-            
-            // Support <br> and <br /> (case-insensitive)
-            html = html.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
-
-            html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-            html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-            html = html.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-            html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-            html = html.replace(/_([^_]+)_/g, '<em>$1</em>');
-            html = html.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-            html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-            return html;
-        }
-
-        function parseMarkdown(markdown) {
-            if (!markdown) return '';
-
-            const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-            let html = '';
-            let inCodeBlock = false;
-            let codeBuffer = [];
-            let listStack = [];
-            let blockquoteBuffer = [];
-            let paragraphBuffer = [];
-            let tableBuffer = [];
-
-            const closeParagraph = () => {
-                if (paragraphBuffer.length) {
-                    html += `<p>${applyInlineFormatting(paragraphBuffer.join(' '))}</p>`;
-                    paragraphBuffer = [];
-                }
-            };
-
-            const closeLists = (level = 0) => {
-                while (listStack.length > level) {
-                    html += `</${listStack.pop()}>`;
-                }
-            };
-
-            const closeBlockquote = () => {
-                if (blockquoteBuffer.length) {
-                    html += `<blockquote>${parseMarkdown(blockquoteBuffer.join('\n'))}</blockquote>`;
-                    blockquoteBuffer = [];
-                }
-            };
-
-            const flushTable = () => {
-                if (!tableBuffer.length) return;
-                const rows = tableBuffer.map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
-                if (rows.length >= 2 && rows[1].every(cell => /^:?-{3,}:?$/.test(cell))) {
-                    const header = rows[0].map(cell => `<th>${applyInlineFormatting(cell)}</th>`).join('');
-                    const bodyRows = rows.slice(2).map(row => `<tr>${row.map(cell => `<td>${applyInlineFormatting(cell)}</td>`).join('')}</tr>`).join('');
-                    html += `<table><thead><tr>${header}</tr></thead><tbody>${bodyRows}</tbody></table>`;
-                } else {
-                    for (const line of tableBuffer) paragraphBuffer.push(line);
-                }
-                tableBuffer = [];
-            };
-
-            for (let i = 0; i < lines.length; i += 1) {
-                const line = lines[i];
-
-                if (/^```/.test(line.trim())) {
-                    flushTable();
-                    closeParagraph();
-                    closeBlockquote();
-                    closeLists();
-                    if (inCodeBlock) {
-                        html += `<pre><code>${escapeHtml(codeBuffer.join('\n'))}</code></pre>`;
-                        codeBuffer = [];
-                    }
-                    inCodeBlock = !inCodeBlock;
-                    continue;
-                }
-
-                if (inCodeBlock) {
-                    codeBuffer.push(line);
-                    continue;
-                }
-
-                if (/^\|.*\|$/.test(line.trim())) {
-                    closeParagraph();
-                    closeBlockquote();
-                    closeLists();
-                    tableBuffer.push(line.trim());
-                    continue;
-                } else {
-                    flushTable();
-                }
-
-                if (!line.trim()) {
-                    closeParagraph();
-                    closeBlockquote();
-                    closeLists();
-                    continue;
-                }
-
-                const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
-                if (headingMatch) {
-                    closeParagraph();
-                    closeBlockquote();
-                    closeLists();
-                    const level = headingMatch[1].length;
-                    html += `<h${level}>${applyInlineFormatting(headingMatch[2].trim())}</h${level}>`;
-                    continue;
-                }
-
-                const hrMatch = line.trim().match(/^([-*_])(?:\s*\1){2,}$/);
-                if (hrMatch) {
-                    closeParagraph();
-                    closeBlockquote();
-                    closeLists();
-                    html += '<hr>';
-                    continue;
-                }
-
-                if (/^>\s?/.test(line)) {
-                    closeParagraph();
-                    closeLists();
-                    blockquoteBuffer.push(line.replace(/^>\s?/, ''));
-                    continue;
-                } else {
-                    closeBlockquote();
-                }
-
-                const listMatch = line.match(/^(\s*)([-*+] |\d+\. )(.*)$/);
-                if (listMatch) {
-                    closeParagraph();
-                    closeBlockquote();
-                    const indent = Math.floor(listMatch[1].length / 2);
-                    const marker = listMatch[2];
-                    const itemText = listMatch[3];
-                    const listType = /\d/.test(marker) ? 'ol' : 'ul';
-                    while (listStack.length < indent + 1) {
-                        listStack.push(listType);
-                        html += `<${listType}>`;
-                    }
-                    while (listStack.length > indent + 1) {
-                        html += `</${listStack.pop()}>`;
-                    }
-                    if (listStack[listStack.length - 1] !== listType) {
-                        html += `</${listStack.pop()}>`;
-                        listStack.push(listType);
-                        html += `<${listType}>`;
-                    }
-                    const taskMatch = itemText.match(/^\[( |x|X)\]\s+(.*)$/);
-                    if (taskMatch) {
-                        const checked = /x/i.test(taskMatch[1]);
-                        html += `<li class="task-list-item"><input type="checkbox" ${checked ? 'checked' : ''} disabled> ${applyInlineFormatting(taskMatch[2])}</li>`;
-                    } else {
-                        html += `<li>${applyInlineFormatting(itemText)}</li>`;
-                    }
-                    continue;
-                }
-
-                paragraphBuffer.push(line.trim());
-            }
-
-            flushTable();
-            closeParagraph();
-            closeBlockquote();
-            closeLists();
-            if (inCodeBlock) {
-                html += `<pre><code>${escapeHtml(codeBuffer.join('\n'))}</code></pre>`;
-            }
-            return html;
-        }
-    """#
-
-    private static func jsonStringLiteral(_ string: String) throws -> String {
-        let data = try JSONEncoder().encode(string)
-        guard let encoded = String(data: data, encoding: .utf8) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return encoded
-    }
 }
 
 @MainActor
