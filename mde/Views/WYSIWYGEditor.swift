@@ -106,6 +106,22 @@ private final class TyporaLayoutManager: NSLayoutManager {
                 )
                 image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: color.alphaComponent)
             
+            case "checkbox":
+                // 글리프(☐/☑)는 작아서 누르기 어려우므로 SF Symbol 아이콘으로 크게 그린다.
+                let checked = (textStorage.attribute(.mdeDecorationLabel, at: paragraphRange.location, effectiveRange: nil) as? String) == "checked"
+                let symbolName = checked ? "checkmark.square.fill" : "square"
+                let configuration = NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+                if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(configuration) {
+                    let rect = NSRect(
+                        x: origin.x + lineRect.minX + 2,
+                        y: origin.y + lineRect.midY - (image.size.height / 2),
+                        width: image.size.width,
+                        height: image.size.height
+                    )
+                    image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+                }
             case "marker":
                 let label = (textStorage.attribute(.mdeDecorationLabel, at: paragraphRange.location, effectiveRange: nil) as? String) ?? "•"
                 let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -1092,9 +1108,9 @@ struct WYSIWYGEditor: NSViewRepresentable {
                     location: visibleRange.location + prefixLength,
                     length: max(visibleRange.length - prefixLength, 0)
                 )
-                targetIndent = 24
-                decorationKind = "marker"
-                decorationLabel = checked ? "☑" : "☐"
+                targetIndent = 28
+                decorationKind = "checkbox"
+                decorationLabel = checked ? "checked" : "unchecked"
                 decorationColor = secondaryTextColor(alpha)
                 if checked {
                     contentAttributes[.foregroundColor] = secondaryTextColor(alpha)
